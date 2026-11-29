@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 A pure Swift native macOS app for Apple Reminders. Works both as a CLI and as a local MCP server.
 
-Supports the full Reminders feature set, including scheduled times, recurrence, location triggers, shared lists, tags, sections, and smart lists. Much of this isn't exposed by Apple's public `EventKit`, so `reminder` uses macOS's native `ReminderKit` framework directly (without reading or mutating private SQLite files).
+Supports the full Reminders feature set, including scheduled times, recurrence, location triggers, shared lists, tags, sections, and smart lists. Much of this isn't exposed by Apple's public `EventKit`, so `reminder` uses macOS's native `ReminderKit` framework directly.
 
 Connected to Claude, Codex, Cursor, or another agent on your Mac, everyday tasks sync straight to your iPhone, Apple Watch, and CarPlay:
 
@@ -15,20 +15,20 @@ Connected to Claude, Codex, Cursor, or another agent on your Mac, everyday tasks
 
 ## Install
 
-Requires Apple silicon and macOS 26 or later. Homebrew installs a prebuilt `arm64` app bundle (no Xcode, Swift toolchain, or Command Line Tools needed):
+Requires Apple silicon and macOS 26+:
 
 ```sh
 brew install astrosheep-zero/tap/reminder
 reminder setup
 ```
 
-Installation never launches the app or triggers permission dialogs. Run `reminder setup` once in your terminal to grant Reminders access.
+Run `reminder setup` once in your terminal to grant Reminders access.
 
 ## Usage
 
-### With Terminal / Coding Agents (Claude Code, Codex, Cursor, etc.)
+### CLI (Claude Code, Codex, Cursor, etc.)
 
-Agents that can run shell commands don't need an MCP server holding 35 tool schemas in context on every turn. Point your `CLAUDE.md`, `AGENTS.md`, or skill file at the binary and let the agent inspect schemas on demand:
+Agents that can run shell commands can query individual command schemas on demand via `--help --json`, saving the context overhead of loading 35 MCP tool schemas on every turn. Add this to `CLAUDE.md` or `AGENTS.md`:
 
 ```markdown
 Use `/opt/homebrew/bin/reminder` with `--json` to read, create, and organize Apple Reminders.
@@ -36,9 +36,9 @@ Run `reminder --help` to list commands, and `reminder <cmd> --help --json` to in
 If a write exits `5` (`outcomeUnknown`), check current state before retrying.
 ```
 
-### As an MCP Server (Claude Desktop, etc.)
+### MCP Server (Claude Desktop, etc.)
 
-The same binary runs a `stdio` MCP server built on the official `modelcontextprotocol/swift-sdk`, exposing the same 35 typed tools:
+The same binary runs as a `stdio` MCP server exposing the same 35 typed tools:
 
 ```json
 {
@@ -53,13 +53,13 @@ The same binary runs a `stdio` MCP server built on the official `modelcontextpro
 
 ## Design Notes
 
-Giving an LLM write access to a live personal task store has a few predictable failure modes:
+A few runtime safeguards keep LLM writes predictable against a live personal Reminders store:
 
-1. No background permission hangs. Only `reminder setup` can prompt macOS TCC. Every normal CLI or MCP call spawns a one-shot disclaimed worker (`responsibility_spawnattrs_setdisclaim`) and exits `3` immediately if access is missing.
-2. Reversible deletes. Before deleting any reminder, its state is written under a file lock to `~/Library/Application Support/RemindersCLI/deleted.json` so `reminder restore` can bring it back. There is no permanent purge command, and system-wide *Recently Deleted* is untouched.
-3. Optimistic versions and explicit uncertainty. Mutations require a current `version` token. If a worker times out or crashes after starting a write, it exits `5` (`outcomeUnknown`) rather than letting the caller blindly retry and create duplicates. Smart lists containing unrecognized system filter data are treated as read-only so edits cannot corrupt them.
+1. Isolated permissions: Only `reminder setup` triggers the macOS permission prompt. Normal CLI and MCP calls run in one-shot isolated worker processes (`responsibility_spawnattrs_setdisclaim`) and exit `3` immediately if access is missing, keeping background agents from hanging on system dialogs.
+2. Reversible deletes: Deleted reminders are recorded first in `~/Library/Application Support/RemindersCLI/deleted.json` and can be restored with `reminder restore`.
+3. Optimistic versions and explicit uncertainty: Updates check a `version` token against concurrent edits. If a worker times out or crashes mid-write, it exits `5` (`outcomeUnknown`) so the agent checks current state before retrying.
 
-CLI flags take strict JSON (`--fields-json`, `--set-json`) rather than human shorthands like `--due tomorrow`. Natural-language parsing is already the model's job; the CLI acts as a deterministic wire interface sharing one schema registry with MCP:
+CLI and MCP share one strict JSON schema registry (`--fields-json`, `--set-json`); the LLM handles natural-language parsing while `reminder` handles deterministic reads and writes:
 
 ```sh
 reminder --version --json
@@ -70,10 +70,9 @@ reminder doctor --json
 
 ## Limitations
 
-- Relies on private `ReminderKit` APIs on Apple silicon and macOS 26+. Features unavailable on a given OS version or account fail explicitly with `unsupported` instead of returning empty success.
-- Prebuilt Homebrew binaries use ad-hoc signing (not notarized). Upgrading may require re-running `reminder setup`. Browser downloads of the `.tar.gz` archive may require approval under *System Settings > Privacy & Security* (`brew install` does not set browser quarantine).
-- Normal reads and adding/removing images only require Reminders permission. Reading raw attachment bytes with `reminder image` requires granting Full Disk Access to `/opt/homebrew/opt/reminder/libexec/Reminder.app` (the error message prints the System Settings shortcut).
-- A successful save confirms local persistence on this Mac, not completion of remote iCloud sync.
+- Uses macOS's private `ReminderKit` framework on Apple silicon and macOS 26+; OS updates may affect private API behavior.
+- Prebuilt Homebrew binaries use ad-hoc signing (not notarized), so upgrading may require running `reminder setup` again.
+- Exporting raw attachment bytes (`reminder image`) requires granting Full Disk Access to `/opt/homebrew/opt/reminder/libexec/Reminder.app`; all other operations (including adding and removing images) only need Reminders access.
 
 ## Docs
 
@@ -84,6 +83,6 @@ reminder doctor --json
 
 ## Acknowledgments & License
 
-Architectural and private-API research referenced [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) and [viticci/remctl](https://github.com/viticci/remctl) (read-only; no code is copied or vendored). MCP uses [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk).
+Private-API and architectural research referenced [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) and [viticci/remctl](https://github.com/viticci/remctl). MCP uses the official [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk).
 
 [MIT License](LICENSE)
