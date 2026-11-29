@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 A pure Swift native macOS app for Apple Reminders. Works both as a CLI and as a local MCP server.
 
-Supports the full Reminders feature set, including `#tags`, subtasks, list sections, list groups, smart lists, templates, grocery lists, early alerts, urgent flags, location and car triggers, shared-list assignees, and image attachments. Because Apple's public `EventKit` (and `AppleScript`) cannot access these features, `reminder` uses macOS's native `ReminderKit` framework directly, without reading or mutating private SQLite files behind `remindd`.
+Supports the full Reminders feature set, including scheduled times, recurrence, location triggers, shared lists, tags, sections, and smart lists. Much of this isn't exposed by Apple's public `EventKit`, so `reminder` uses macOS's native `ReminderKit` framework directly (without reading or mutating private SQLite files).
 
 Connected to Claude, Codex, Cursor, or another agent on your Mac, everyday tasks sync straight to your iPhone, Apple Watch, and CarPlay:
 

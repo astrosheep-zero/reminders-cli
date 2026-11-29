@@ -4,7 +4,7 @@
 
 纯 Swift 编写的 macOS 原生 Apple Reminders（提醒事项）应用，支持作为 CLI 直接使用，或作为本地 MCP Server 运行。
 
-支持提醒事项的全套功能，包括 `#标签`、子任务、列表分栏（Sections）、列表分组、智能列表、模板、生鲜购物清单（Groceries）、提前提醒、紧急标记、地理围栏与上下车触发、共享列表指派、图片附件等。Apple 目前公开的 `EventKit`（以及 `AppleScript`）做不到这些，因此本项目直接使用了系统底层的 `ReminderKit` 框架（不直接读写私有 SQLite 数据库文件）。
+支持提醒事项的全套功能，包括定时、重复、地点触发、共享列表、标签、分栏（Sections）和智能列表等；其中不少能力是 Apple 目前公开的 `EventKit` 做不到的，因此直接使用了系统底层的 `ReminderKit` 框架（不直接读写私有 SQLite 文件）。
 
 接进 Claude、Codex、Cursor 等工具后，平时在 Mac 上顺手就能打理同步到 iPhone、Apple Watch 和 CarPlay 的日常事项：
 
