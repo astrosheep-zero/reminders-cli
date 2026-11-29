@@ -46,7 +46,7 @@ struct InterruptionTests {
 struct FrontendFixture {
     let directory: URL
     let executable: URL
-    init(mcp: Bool = false) throws {
+    init() throws {
         let manager = FileManager.default
         directory = manager.temporaryDirectory.appendingPathComponent("cli-interrupt-\(UUID())")
         executable = directory.appendingPathComponent("fixture-frontend")
@@ -65,20 +65,6 @@ struct FrontendFixture {
                 .map { sourceRoot.appendingPathComponent(target + "/" + $0).path }
         }
         do {
-            if mcp {
-                // Link the same built modules as the executable, with only the worker/backend injected.
-                let products = root.appendingPathComponent(".build/debug")
-                let modules = ["ReminderMCP", "ReminderFacade", "ReminderCore", "ReminderRuntime", "RuntimeShim", "MCP", "SystemPackage", "CSystem", "Logging", "EventSource"]
-                let objects = try modules.flatMap { name -> [String] in
-                    let aggregate = products.appendingPathComponent(name + ".o")
-                    if manager.fileExists(atPath: aggregate.path) { return [aggregate.path] }
-                    let build = products.appendingPathComponent(name + ".build")
-                    return try manager.contentsOfDirectory(atPath: build.path).filter { $0.hasSuffix(".o") }.map { build.appendingPathComponent($0).path }
-                }
-                try compile(["swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx26.0", "-D", "MCP_FIXTURE", "-I", products.path,
-                    "-I", root.appendingPathComponent(".build/checkouts/swift-system/Sources/CSystem/include").path] + imports + [source.path] + objects + ["-o", executable.path])
-                return
-            }
             try compile(["clang", "-c", shim.appendingPathComponent("RuntimeShim.c").path, "-I", shim.appendingPathComponent("include").path, "-o", directory.appendingPathComponent("shim.o").path])
             for module in ["ReminderCore", "ReminderRuntime", "ReminderFacade"] {
                 let shimObject = module == "ReminderRuntime" ? [directory.appendingPathComponent("shim.o").path] : []
@@ -107,9 +93,6 @@ import Darwin
 import ReminderRuntime
 import ReminderCore
 import ReminderFacade
-#if MCP_FIXTURE
-import ReminderMCP
-#endif
 final class ProtocolBackend: ReminderBackend {
     func checkSupport(for command: Command) throws {}
     func reminder(id: String) throws -> Reminder? {
@@ -120,20 +103,13 @@ final class ProtocolBackend: ReminderBackend {
 }
 let args = CommandLine.arguments
 if args.count > 1 && args[1] == "worker" {
-    #if MCP_FIXTURE
-    let descriptor = open(args[2] + ".launches", O_WRONLY | O_CREAT | O_APPEND, 0o600)
-    guard descriptor >= 0 else { fatalError("Cannot record worker launch") }
-    let launches = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    try launches.write(contentsOf: Data("\(getpid())\n".utf8))
-    try launches.close()
-    #endif
     let channel = try WorkerChannel(buildID: "fixture-signal")
     let data = try channel.readRequest()
     if ["success", "malformed", "wrong", "failure"].contains(args[3]) {
         let request = try JSONDecoder().decode(WorkerRequest.self, from: data)
         let engine = WorkerComposition(backend: { ProtocolBackend() }, diagnose: { _ in
             Diagnostics(authorization: "fixture", sandbox: "fixture", buildID: "fixture-signal", capabilities: [], notes: [])
-        }, authorize: { fatalError("No setup through MCP") })
+        }, authorize: { fatalError("No setup through the fixture frontend") })
         var response = engine.execute(request, beforeMutation: { try channel.mutationStarted() })
         if args[3] == "wrong" { response = .operation(ExecutionResult(status: .ok, result: .catalog(Catalog()))) }
         if args[3] == "failure" { response = .operation(ExecutionResult(status: .failed, error: Failure(.backend, "Contradictory post-marker failure"))) }
@@ -145,13 +121,7 @@ if args.count > 1 && args[1] == "worker" {
         while true { _ = sleep(1) }
     }
 } else {
-    #if MCP_FIXTURE
-    let client = RuntimeClient(executable: URL(fileURLWithPath: args[0]), arguments: ["worker", args[1], "after"])
-    do { try await MCPFrontend(facade: RemindersFacade(client: client, buildID: "fixture-signal")).run(); exit(0) }
-    catch { exit(6) }
-    #else
     let client = RuntimeClient(executable: URL(fileURLWithPath: args[0]), arguments: ["worker", args[1], args[2]])
     exit(frontend(["done", "fixture-id", "--version", "fixture-version", "--json"], client: client, buildID: "fixture-signal"))
-    #endif
 }
 """#

@@ -100,6 +100,11 @@ struct ParserTests {
         #expect(try CLIParser.parse(["--json", "doctor"]) == Invocation(request: .worker(.doctor), json: true))
         #expect(try CLIParser.parse(["setup"]).request == .worker(.setup))
     }
+    @Test func mcpEntrypointIsRejectedAsUnknown() {
+        for args in [["mcp"], ["mcp", "--json"], ["help", "mcp"]] {
+            #expect(throws: Failure.self) { try CLIParser.parse(args) }
+        }
+    }
     @Test func versionAndTieredHelpRequests() throws {
         #expect(try CLIParser.parse(["--version"]) == Invocation(request: .version, json: false))
         #expect(try CLIParser.parse(["version", "--json"]) == Invocation(request: .version, json: true))

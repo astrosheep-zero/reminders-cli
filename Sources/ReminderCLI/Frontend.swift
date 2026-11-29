@@ -47,7 +47,7 @@ func frontend(_ arguments: [String], client: RuntimeClient = RuntimeClient(), bu
         if let local = try localEnvelope(invocation.request) {
             output = local
         } else {
-            guard case .worker(let request) = invocation.request else { throw invalid("Run reminder mcp without other arguments") }
+            guard case .worker(let request) = invocation.request else { throw invalid("Expected a worker command") }
             let interrupts = FrontendInterrupts()
             output = withExtendedLifetime(interrupts) {
                 RemindersFacade(client: client, buildID: buildID).execute(request, cancellation: interrupts.cancellation)

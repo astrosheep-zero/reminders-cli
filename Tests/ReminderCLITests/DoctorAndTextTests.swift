@@ -52,7 +52,7 @@ struct DoctorAndTextTests {
         guard case .object(let fields)? = global.result, case .string(let text)? = fields["help"] else { Issue.record("Missing global help"); return }
         #expect(text.contains("--version")); #expect(text.contains("Use 'reminder COMMAND --help [--json]' to inspect exact CLI options and JSON inputSchema."))
         #expect(!text.contains("facade-api"))
-        for name in ["add", "sections edit", "setup", "mcp"] {
+        for name in ["add", "sections edit", "setup"] {
             let envelope = try #require(try localEnvelope(.help(name)))
             guard case .object(let data)? = envelope.result, case .string(let rendered)? = data["help"] else { Issue.record("Missing \(name) help"); continue }
             #expect(!rendered.contains("facade-api"))
@@ -61,6 +61,7 @@ struct DoctorAndTextTests {
             if let spec { #expect(data["tool"] == .string(spec.toolName)) }
             if name == "add" { #expect(rendered.contains("Input JSON Schema:")); #expect(rendered.contains("\"title\"")) }
         }
+        #expect(throws: Failure.self) { try CLIParser.parse(["help", "mcp"]) }
     }
     @Test func commonResultsRenderConciseHumanRowsWithVersion() throws {
         let item = Reminder(id: "fixture-id", fields: ReminderFields(title: "Buy milk", listID: "fixture-list", due: .date(CalendarDate(2030, 2, 3))))

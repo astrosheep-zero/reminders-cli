@@ -30,11 +30,6 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 notices="$app/Contents/Resources/Licenses"
 mkdir -p "$notices"
 cp LICENSE "$notices/reminders-cli.txt"
-while IFS= read -r -d '' notice; do
-    relative="${notice#.build/checkouts/}"
-    mkdir -p "$notices/$(dirname "$relative")"
-    cp "$notice" "$notices/$relative"
-done < <(find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' -print0)
 build_id="$(uuidgen)"
 /usr/libexec/PlistBuddy -c "Set :ReminderBuildID $build_id" "$app/Contents/Info.plist"
 identity="${SIGNING_IDENTITY:-}"

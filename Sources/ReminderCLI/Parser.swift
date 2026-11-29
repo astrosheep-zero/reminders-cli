@@ -4,7 +4,7 @@ import ReminderCore
 import ReminderFacade
 
 enum CLIRequest: Equatable {
-    case version, help(String?), mcp
+    case version, help(String?)
     case worker(WorkerRequest)
 }
 struct Invocation: Equatable {
@@ -19,14 +19,12 @@ enum CLIParser {
         IDs or exact names; ambiguous names refuse. Use -- before dash-prefixed positional values.
         Commands: \(FacadeOperations.definitions.map(\.name).sorted().joined(separator: ", "))
           setup — explicitly request full Reminders access (only prompting command)
-          mcp — official MCP stdio server; no setup tool or automatic permission prompt
         Global: --json, --help, --version. JSON tagged enums use kind/value, never Swift _0.
         Use 'reminder COMMAND --help [--json]' to inspect exact CLI options and JSON inputSchema.
         Exit: 0 ok; 1 input; 2 missing/ambiguous/conflict; 3 permission/sandbox;
               4 unsupported; 5 outcome unknown (DO NOT blindly retry); 6 backend/io/internal.
         """
-    static let summaries = ["setup": "Explicitly request full Reminders access (only prompting command).",
-                            "mcp": "Official MCP stdio server; no setup tool or automatic permission prompt."]
+    static let summaries = ["setup": "Explicitly request full Reminders access (only prompting command)."]
     static func parse(_ arguments: [String], readImage: (String) throws -> Data = readImage) throws -> Invocation {
         let end = arguments.firstIndex(of: "--") ?? arguments.count
         let head = arguments.prefix(end), json = head.contains("--json")
@@ -40,10 +38,10 @@ enum CLIParser {
             let words = args.first == "help" ? Array(args.dropFirst()) : args
             return Invocation(request: .help(try topic(words)), json: json)
         }
-        let special: [String: CLIRequest] = ["setup": .worker(.setup), "doctor": .worker(.doctor), "mcp": .mcp]
+        let special: [String: CLIRequest] = ["setup": .worker(.setup), "doctor": .worker(.doctor)]
         var name = args.removeFirst()
         if let request = special[name] {
-            guard args.isEmpty, name != "mcp" || !json else { throw invalid("\(name) takes no options") }
+            guard args.isEmpty else { throw invalid("\(name) takes no options") }
             return Invocation(request: request, json: json)
         }
         if let action = args.first, FacadeOperations.definitions.contains(where: { $0.name == name + " " + action }) { name += " " + args.removeFirst() }
