@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-macOS 上的 Apple Reminders（提醒事项）命令行工具与本地 MCP Server，用 Swift 编写。
+纯 Swift 编写的 macOS 原生 Apple Reminders（提醒事项）应用，支持作为 CLI 直接使用，或作为本地 MCP Server 运行。
 
-苹果在 iOS 13 / macOS 10.15 重写提醒事项之后，一直没有把新功能放进公开的 `EventKit` 和 `AppleScript`。市面上基于公开接口的工具只能读写最基础的标题和时间，碰不了 `#标签`、子任务、分栏（Sections）、列表分组、智能列表、模板、生鲜购物清单（Groceries）或上下车触发。
+支持提醒事项的全套功能，包括 `#标签`、子任务、列表分栏（Sections）、列表分组、智能列表、模板、生鲜购物清单（Groceries）、提前提醒、紧急标记、地理围栏与上下车触发、共享列表指派、图片附件等。Apple 目前公开的 `EventKit`（以及 `AppleScript`）做不到这些，因此本项目直接使用了系统底层的 `ReminderKit` 框架（不直接读写私有 SQLite 数据库文件）。
 
-`reminder` 直接调用系统底层的 `ReminderKit` 框架（不直接读改私有 SQLite 文件），把这套完整能力同时暴露成 CLI 和 MCP，方便接进 Claude、Codex、Cursor 等工具里打理日常琐事，同步到 iPhone、Apple Watch 和 CarPlay：
+接进 Claude、Codex、Cursor 等工具后，平时在 Mac 上顺手就能打理同步到 iPhone、Apple Watch 和 CarPlay 的日常事项：
 
 - 发张菜谱或报几个菜名，把缺的食材写进「生鲜购物清单」，到超市掏出 iPhone 自动按品类分区，也能直接指派给共享列表里的家人
 - 丢一张订阅截图或账单邮件，设好扣费前两天提醒并附上退订链接，或者配好换滤芯、猫驱虫这类周期提醒
@@ -68,11 +68,7 @@ reminder add --help --json
 reminder doctor --json
 ```
 
-## 支持范围与限制
-
-支持全部 35 个读写操作：提醒事项查询与分页、子任务、备注/URL、优先级/旗标/紧急、自然日与本地时间、提前提醒、循环规则、地理围栏与上下车触发、联系人触发、共享指派、图片附件；以及列表、列表分组、分栏（Sections）、标签、智能列表、列表模板的增删改查。详见 [docs/coverage.md](docs/coverage.md) 与 [docs/facade-api.md](docs/facade-api.md)。
-
-需要注意的限制：
+## 限制
 
 - 依赖私有 `ReminderKit`，仅支持 Apple silicon + macOS 26+。不同系统版本或账号不支持的字段会明确报错 `unsupported`，不会静默忽略。
 - 预编译包使用 ad-hoc 签名（未公证），升级版本后可能需要重新跑一次 `reminder setup`；若用浏览器直接下载 `.tar.gz` 需在「系统设置 > 隐私与安全性」放行（走 `brew install` 无此问题）。

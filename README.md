@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A macOS CLI and local MCP server for Apple Reminders, written in Swift.
+A pure Swift native macOS app for Apple Reminders. Works both as a CLI and as a local MCP server.
 
-When Apple rebuilt Reminders in iOS 13 / macOS 10.15, most of the new data model never made it into public `EventKit` or `AppleScript`. Tools built on public APIs can create basic dated items, but they cannot read or edit `#tags`, subtasks, list sections, list groups, smart lists, templates, grocery lists, early alerts, or car triggers.
+Supports the full Reminders feature set, including `#tags`, subtasks, list sections, list groups, smart lists, templates, grocery lists, early alerts, urgent flags, location and car triggers, shared-list assignees, and image attachments. Because Apple's public `EventKit` (and `AppleScript`) cannot access these features, `reminder` uses macOS's native `ReminderKit` framework directly, without reading or mutating private SQLite files behind `remindd`.
 
-`reminder` talks to macOS's native `ReminderKit` framework directly (without reading or mutating private SQLite files behind `remindd`), exposing the full model over both CLI and MCP so an AI agent on your Mac can handle everyday Reminders tasks that sync to your iPhone, Apple Watch, and CarPlay:
+Connected to Claude, Codex, Cursor, or another agent on your Mac, everyday tasks sync straight to your iPhone, Apple Watch, and CarPlay:
 
 - Drop a recipe or meal plan and add missing ingredients to a native Grocery list (auto-sorted by aisle on iPhone), with items assigned in shared family lists
 - Paste a trial receipt or bill email to set a reminder two days before renewal with the cancel link, or set up recurring chores like filter changes and pet meds
@@ -68,11 +68,7 @@ reminder add --help --json
 reminder doctor --json
 ```
 
-## Scope and Limitations
-
-Covers 35 operations across CLI and MCP: native search and pagination, subtasks, notes/URLs, priority/flagged/urgent, timezone-independent civil dates and times, early alerts, recurrence, location and car triggers, contact triggers, shared-list assignees, image attachments, lists, folder groups, list sections, tags, smart lists, and templates. Full details are in [docs/coverage.md](docs/coverage.md) and [docs/facade-api.md](docs/facade-api.md).
-
-Current limitations:
+## Limitations
 
 - Relies on private `ReminderKit` APIs on Apple silicon and macOS 26+. Features unavailable on a given OS version or account fail explicitly with `unsupported` instead of returning empty success.
 - Prebuilt Homebrew binaries use ad-hoc signing (not notarized). Upgrading may require re-running `reminder setup`. Browser downloads of the `.tar.gz` archive may require approval under *System Settings > Privacy & Security* (`brew install` does not set browser quarantine).
