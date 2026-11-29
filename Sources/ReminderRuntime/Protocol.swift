@@ -3,9 +3,11 @@ import RuntimeShim
 
 /// Wire limits include a small envelope allowance; limits are not caller-increasable.
 public enum RuntimeLimits {
-    public static let payloadBytes = 16 * 1024 * 1024
+    /// Admits a 16 MiB raw image after base64 expansion inside Codable JSON (~21.34 MiB).
+    public static let payloadBytes = 24 * 1024 * 1024
     public static let diagnosticBytes = 64 * 1024
-    public static let frameBytes = ((payloadBytes + 2) / 3) * 4 + 1024
+    fileprivate static let base64Bytes = ((payloadBytes + 2) / 3) * 4
+    public static let frameBytes = base64Bytes + 1024
     public static let defaultDeadline: TimeInterval = 30
     public static let setupDeadline: TimeInterval = 120
 }
@@ -66,20 +68,16 @@ public struct RuntimeReply: Sendable {
     public let waitedForTerminationGrace: Bool
 }
 
-struct Frame: Codable {
-    let type: String
-    var buildID: String? = nil
-    var payload: String? = nil
+enum Frame {
+    case hello(String), request(String), mutationStarted, result(String)
 
     static func decode(_ data: Data) throws -> Frame {
-        // Reject unknown keys, non-string fields, and fields belonging to a different frame.
-        guard !data.isEmpty, data.count <= RuntimeLimits.frameBytes,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object.values.allSatisfy({ $0 is String }),
-              let type = object["type"] as? String else { throw RuntimeIssue.invalidFrame }
-        // Foundation dictionaries collapse duplicate JSON keys. Since all values must
-        // be strings, counting colons outside strings detects that ambiguity without
-        // imposing a second custom JSON grammar (including escaped-key equivalence).
+        guard data.count <= RuntimeLimits.frameBytes,
+              let object = try? JSONDecoder().decode([String: String].self, from: data) else {
+            throw RuntimeIssue.invalidFrame
+        }
+        // Dictionaries collapse duplicate keys. For an object of strings, counting
+        // colons outside strings detects duplicates, including escaped spellings.
         var quoted = false
         var escaped = false
         var fields = 0
@@ -92,29 +90,33 @@ struct Frame: Codable {
             else if byte == 58 { fields += 1 }
         }
         guard fields == object.count else { throw RuntimeIssue.invalidFrame }
-        let keys = Set(object.keys)
-        let expected: Set<String>
-        switch type {
-        case "hello": expected = ["type", "buildID"]
-        case "request", "result": expected = ["type", "payload"]
-        case "mutationStarted": expected = ["type"]
+        switch (object["type"], fields, object["buildID"], object["payload"]) {
+        case ("hello", 2, let id?, nil): return .hello(id)
+        case ("request", 2, nil, let payload?): return .request(payload)
+        case ("result", 2, nil, let payload?): return .result(payload)
+        case ("mutationStarted", 1, nil, nil): return .mutationStarted
         default: throw RuntimeIssue.invalidFrame
         }
-        guard keys == expected else { throw RuntimeIssue.invalidFrame }
-        return try JSONDecoder().decode(Frame.self, from: data)
     }
 
     func line() throws -> Data {
+        let object: [String: String] = switch self {
+        case .hello(let id): ["type": "hello", "buildID": id]
+        case .request(let payload): ["type": "request", "payload": payload]
+        case .result(let payload): ["type": "result", "payload": payload]
+        case .mutationStarted: ["type": "mutationStarted"]
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        var data = try encoder.encode(self)
+        var data = try encoder.encode(object)
         guard data.count <= RuntimeLimits.frameBytes else { throw RuntimeIssue.oversizedPayload }
         data.append(10)
         return data
     }
 
-    func bytes() throws -> Data {
-        guard let payload, payload.utf8.count <= ((RuntimeLimits.payloadBytes + 2) / 3) * 4,
+    // Check payload bytes only after the endpoint accepts the frame's direction and phase.
+    static func bytes(_ payload: String) throws -> Data {
+        guard payload.utf8.count <= RuntimeLimits.base64Bytes,
               let data = Data(base64Encoded: payload), data.count <= RuntimeLimits.payloadBytes else {
             throw RuntimeIssue.invalidFrame
         }

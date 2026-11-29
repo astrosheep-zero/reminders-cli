@@ -199,6 +199,23 @@ struct NativeBackendTests {
         #expect(throws: Failure.self) { try backend.find(q) }
         #expect(bridge.reminderListReads == 0)
     }
+    @Test func unsupportedOrderedSectionCreateFailsBeforeOpeningStoreOrMarkingMutation() throws {
+        var checked: [[String]] = []
+        var opened = false
+        var marked = false
+        let backend = NativeReminderBackend(openBridge: { opened = true; return RNBridge() }, permission: { "fullAccess" }) { features in
+            checked.append(features)
+            if features.contains("section.move") { throw Failure(.unsupported, "Missing section ordering ABI") }
+        }
+        let engine = Operations(backend: backend, onMutation: { marked = true })
+        let result = engine.execute(.section(.create(list: "Unresolved list", name: "New", position: .before("Unresolved section"))))
+        #expect(result.status == .failed)
+        #expect(result.error?.code == .unsupported)
+        try backend.checkSupport(for: .section(.create(list: "Unresolved list", name: "Unordered")))
+        #expect(checked == [["section.create", "section.move"], ["section.create"]])
+        #expect(!opened)
+        #expect(!marked)
+    }
     @Test func sectionEditSendsOneSparseChangesDictionaryToBridge() throws {
         let bridge = OfflineBridge(), backend = backend(bridge)
         let cases: [(SectionPatch, [String: Any])] = [

@@ -54,7 +54,7 @@ FOUNDATION_EXPORT BOOL RNPreflight(NSArray<NSString *> *features, NSError **erro
 - (nullable NSString *)createGroup:(NSString *)name error:(NSError **)error;
 - (BOOL)renameGroup:(NSString *)identifier name:(NSString *)name error:(NSError **)error;
 - (BOOL)deleteGroup:(NSString *)identifier error:(NSError **)error;
-- (nullable NSString *)createSection:(NSString *)name list:(NSString *)listID error:(NSError **)error;
+- (nullable NSString *)createSection:(NSString *)name list:(NSString *)listID position:(nullable NSDictionary *)position error:(NSError **)error;
 - (BOOL)updateSection:(NSString *)identifier list:(NSString *)listID changes:(NSDictionary *)changes error:(NSError **)error;
 - (BOOL)deleteSection:(NSString *)identifier list:(NSString *)listID error:(NSError **)error;
 - (nullable NSString *)createSmartList:(NSString *)name changes:(NSDictionary *)changes error:(NSError **)error;

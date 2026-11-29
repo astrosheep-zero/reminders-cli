@@ -83,16 +83,21 @@ static id NativeResult(id result, NSError *error, NSString *operation) {
         error.localizedDescription, error.domain, (long)error.code]);
     return Required(result, operation);
 }
-static id Fetch(id target, const char *name) {
-    NSError *error = nil;
-    id result = ((id (*)(id, SEL, NSError **))objc_msgSend)(Required(target, @"Fetch receiver"), Selector(name), &error);
-    return NativeResult(result, error, [NSString stringWithUTF8String:name]);
-}
-static id Fetch1(id target, const char *name, id argument) {
-    NSError *error = nil;
-    id result = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(Required(target, @"Fetch receiver"), Selector(name), argument, &error);
-    return NativeResult(result, error, [NSString stringWithUTF8String:name]);
-}
+// Keep each NSError** send's ABI explicit. Only ordinary object results use
+// this fence; section misses and ambiguous saves have different error contracts.
+#define RN_FETCH(Name, Signature, Parameters, Diagnostic, ...) \
+    static id Name Parameters { \
+        NSError *error = nil; \
+        id result = ((id (*) Signature)objc_msgSend)(Required(target, @"Fetch receiver"), Selector(name), ##__VA_ARGS__, &error); \
+        return NativeResult(result, error, Diagnostic); \
+    }
+RN_FETCH(Fetch, (id, SEL, NSError **), (id target, const char *name), @(name))
+RN_FETCH(Fetch1, (id, SEL, id, NSError **), (id target, const char *name, id a), @(name), a)
+RN_FETCH(FetchReminderBatch, (id, SEL, id, id, NSError **), (id target, const char *name, id ids, id options), @"Fetch reminders by ID", ids, options)
+RN_FETCH(Fetch3, (id, SEL, id, id, id, NSError **), (id target, const char *name, NSString *operation, id a, id b, id c), operation, a, b, c)
+RN_FETCH(FetchListRows, (id, SEL, id, BOOL, BOOL, NSError **), (id target, const char *name, id listID), @"Fetch list including completed reminders and subtasks", listID, YES, YES)
+RN_FETCH(AttachImage, (id, SEL, id, NSUInteger, NSUInteger, NSError **), (id target, const char *name, id url, NSUInteger width, NSUInteger height), @"Attach staged image", url, width, height)
+#undef RN_FETCH
 static NSString *ID(id objectID) {
     return objectID ? Required([O(objectID, "uuid") UUIDString], @"Object identifier") : nil;
 }
@@ -296,10 +301,7 @@ static NSDictionary *ColorValue(id value) {
     }
     if (!missing.count) return;
     id options = O(C(@"REMReminderFetchOptions"), concealed ? "fetchOptionsIncludingConcealed" : "fetchOptionsIncludingDueDateDeltaAlerts");
-    NSError *error = nil;
-    NSDictionary *values = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)(_store,
-        Selector("fetchRemindersWithObjectIDs:fetchOptions:error:"), objectIDs, Required(options, @"Fetch options"), &error);
-    NativeResult(values, error, @"Fetch reminders by ID");
+    NSDictionary *values = FetchReminderBatch(_store, "fetchRemindersWithObjectIDs:fetchOptions:error:", objectIDs, Required(options, @"Fetch options"));
     for (NSUInteger index = 0; index < missing.count; index++) {
         id value = values[objectIDs[index]];
         if (value && !SameID(ObjectID(value), missing[index])) Refuse(RNErrorBackend, @"Reminder identity mismatch");
@@ -325,10 +327,7 @@ static NSDictionary *ColorValue(id value) {
 }
 - (NSArray *)rawReminders:(id)list {
     id view = Required(O1([C(@"REMRemindersDataView") alloc], "initWithStore:", _store), @"Reminders view");
-    NSError *error = nil;
-    id values = ((id (*)(id, SEL, id, BOOL, BOOL, NSError **))objc_msgSend)(view,
-        Selector("fetchRemindersWithListID:includingSubtasks:includingCompleted:error:"), O(list, "objectID"), YES, YES, &error);
-    return NativeResult(values, error, @"Fetch list including completed reminders and subtasks");
+    return FetchListRows(view, "fetchRemindersWithListID:includingSubtasks:includingCompleted:error:", O(list, "objectID"));
 }
 - (NSArray *)rawSections:(id)list { return Fetch1(_store, "fetchListSectionsWithListObjectID:error:", O(list, "objectID")); }
 - (id)section:(NSString *)identifier list:(id)list { return [self find:identifier in:[self rawSections:list]]; }
@@ -399,9 +398,7 @@ static NSDictionary *ColorValue(id value) {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:parameters format:NSPropertyListBinaryFormat_v1_0 options:0 error:&failure];
     NativeResult(data, failure, @"Encode native query");
     id invocation = Required(O1([C(className) alloc], "initWithFetchResultTokenToDiffAgainst:", nil), @"Native invocation");
-    id reply = ((id (*)(id, SEL, id, id, id, NSError **))objc_msgSend)(_store,
-        Selector("resultFromPerformingSwiftInvocation:parametersData:storages:error:"), invocation, data, storages, &failure);
-    NativeResult(reply, failure, @"Native query");
+    id reply = Fetch3(_store, "resultFromPerformingSwiftInvocation:parametersData:storages:error:", @"Native query", invocation, data, storages);
     id result = [NSPropertyListSerialization propertyListWithData:Required(O(reply, "resultData"), @"Query result") options:0 format:nil error:&failure];
     return NativeResult(result, failure, @"Decode native query");
 }
@@ -660,11 +657,8 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
 - (NSArray *)remindersMatchingTitle:(NSString *)title error:(NSError **)error {
     return [self guard:^id {
         id predicate = Required(O1(C(@"REMReminderPredicateDescriptor"), "predicateDescriptorForRemindersWithTitleEquals:", title), @"Title predicate");
-        NSError *failure = nil;
-        id rows = ((id (*)(id, SEL, id, id, id, NSError **))objc_msgSend)(self->_store,
-            Selector("fetchRemindersMatchingPredicateDescriptor:sortDescriptors:options:error:"), predicate, @[],
-            O(C(@"REMReminderFetchOptions"), "defaultFetchOptions"), &failure);
-        NativeResult(rows, failure, @"Fetch reminders matching title");
+        id rows = Fetch3(self->_store, "fetchRemindersMatchingPredicateDescriptor:sortDescriptors:options:error:",
+            @"Fetch reminders matching title", predicate, @[], O(C(@"REMReminderFetchOptions"), "defaultFetchOptions"));
         return [self valuesForReminderIDs:ObjectIDs(rows, @"Title match ID")];
     } error:error];
 }
@@ -763,27 +757,53 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
 - (BOOL)deleteGroup:(NSString *)identifier error:(NSError **)error {
     return [self remove:^id { return [self group:identifier]; } updating:"updateList:" selector:"removeFromParent" error:error];
 }
-- (NSString *)createSection:(NSString *)name list:(NSString *)listID error:(NSError **)error {
+static id SectionContext(id request, id list) {
+    return Required(O(O1(request, "updateList:", list), "sectionsContextChangeItem"), @"Section context");
+}
+static void OrderSection(id context, NSArray *sections, id section, NSDictionary *position) {
+    NSString *anchor = DictionaryValue(position, @"id");
+    NSNumber *after = DictionaryValue(position, @"after");
+    if (!ParseUUID(anchor) || ![after isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)after) != CFBooleanGetTypeID())
+        Refuse(RNErrorInvalidInput, @"Invalid section position");
+    id sectionID = O(section, "objectID");
+    NSString *identifier = Required(ID(sectionID), @"Ordered section ID");
+    if (SameID(identifier, anchor)) Refuse(RNErrorInvalidInput, @"A section cannot be its own neighbor");
+    if (![sections isKindOfClass:NSArray.class]) Refuse(RNErrorBackend, @"Invalid section order");
+    NSMutableArray *order = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSUInteger index = NSNotFound;
+    for (id item in sections) {
+        id objectID = O(item, "objectID");
+        NSString *existing = [Required(ID(objectID), @"Ordered section ID") uppercaseString];
+        if ([seen containsObject:existing]) Refuse(RNErrorBackend, @"Duplicate section in native order");
+        [seen addObject:existing];
+        if (SameID(existing, identifier)) continue;
+        if (SameID(existing, anchor)) index = order.count;
+        [order addObject:objectID];
+    }
+    if (index == NSNotFound) Refuse(RNErrorNotFound, @"Section anchor is not in the target list");
+    [order insertObject:sectionID atIndex:index + after.boolValue];
+    V1(context, "setUnsavedSectionIDsOrdering:", order);
+    SB(context, "setShouldUpdateSectionsOrdering:", YES);
+}
+- (NSString *)createSection:(NSString *)name list:(NSString *)listID position:(NSDictionary *)position error:(NSError **)error {
     return [self creating:^id(id request) {
-        return Required(O2(request, "addListSectionWithDisplayName:toListSectionContextChangeItem:", name, O(O1(request, "updateList:", [self list:listID]), "sectionsContextChangeItem")), @"Create section");
+        id list = [self list:listID];
+        // The fetch is the persisted order; add and order share one unsaved context.
+        NSArray *sections = position ? [self rawSections:list] : nil;
+        id context = SectionContext(request, list);
+        id change = Required(O2(request, "addListSectionWithDisplayName:toListSectionContextChangeItem:", name, context), @"Create section");
+        if (position) OrderSection(context, sections, change, position);
+        return change;
     } error:error];
 }
 - (BOOL)updateSection:(NSString *)identifier list:(NSString *)listID changes:(NSDictionary *)changes error:(NSError **)error {
     return [self guardBool:^{
-        id list = [self list:listID], section = [self section:identifier list:list], request = [self request];
+        id list = [self list:listID];
+        NSArray *sections = [self rawSections:list];
+        id section = [self find:identifier in:sections], request = [self request];
         if (changes[@"name"]) V1(O1(request, "updateListSection:", section), "setDisplayName:", changes[@"name"]);
-        NSDictionary *position = changes[@"position"];
-        if (position) {
-            NSMutableArray *order = [NSMutableArray array];
-            id anchor = [self section:position[@"id"] list:list];
-            if (SameID(identifier, ObjectID(anchor))) Refuse(RNErrorInvalidInput, @"A section cannot be its own neighbor");
-            for (id item in [self rawSections:list]) if (!SameID(ObjectID(item), identifier)) [order addObject:O(item, "objectID")];
-            NSUInteger index = [order indexOfObject:O(anchor, "objectID")];
-            if (index == NSNotFound) Refuse(RNErrorInvalidInput, @"Section anchor absent from ordering");
-            [order insertObject:O(section, "objectID") atIndex:index + ([position[@"after"] boolValue] ? 1 : 0)];
-            id context = O(O1(request, "updateList:", list), "sectionsContextChangeItem");
-            V1(context, "setUnsavedSectionIDsOrdering:", order); SB(context, "setShouldUpdateSectionsOrdering:", YES);
-        }
+        if (changes[@"position"]) OrderSection(SectionContext(request, list), sections, section, changes[@"position"]);
         [self commit:request];
     } error:error];
 }
@@ -840,7 +860,7 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
 
 - (void)setSection:(id)sectionID change:(id)change list:(id)list request:(id)request {
     id section = sectionID ? [self section:sectionID list:list] : list;
-    id context = O(O1(request, "updateList:", list), "sectionsContextChangeItem");
+    id context = SectionContext(request, list);
     id existing = O(context, "unsavedMembershipsOfRemindersInSections");
     NSMutableDictionary *members = [NSMutableDictionary dictionary];
     if (existing) [members addEntriesFromDictionary:O(existing, "membershipByMemberIdentifier") ?: @{}];
@@ -948,12 +968,9 @@ static id SubtaskContext(id request, id parent) {
             V1(context, "removeAttachment:", image);
         }
     }
-    for (NSDictionary *image in fields[@"addImages"] ?: @[]) {
-        NSError *error = nil;
-        id attached = ((id (*)(id, SEL, id, NSUInteger, NSUInteger, NSError **))objc_msgSend)(O(change, "attachmentContext"),
-            Selector("addImageAttachmentWithURL:width:height:error:"), image[@"url"], [image[@"width"] unsignedIntegerValue], [image[@"height"] unsignedIntegerValue], &error);
-        NativeResult(attached, error, @"Attach staged image");
-    }
+    for (NSDictionary *image in fields[@"addImages"] ?: @[])
+        AttachImage(O(change, "attachmentContext"), "addImageAttachmentWithURL:width:height:error:",
+            image[@"url"], [image[@"width"] unsignedIntegerValue], [image[@"height"] unsignedIntegerValue]);
     if (fields[@"assigneeID"]) {
         id context = O(change, "assignmentContext"); V(context, "removeAllAssignments");
         NSString *assigneeID = Nullable(fields[@"assigneeID"]);

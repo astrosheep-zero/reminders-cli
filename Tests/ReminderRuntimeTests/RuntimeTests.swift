@@ -61,6 +61,26 @@ struct ReminderRuntimeTests {
         #expect(run("oversizedResult").outcome == .outcomeUnknown(.oversizedPayload))
     }
 
+    @Test func sixteenMiBImageCrossesWireAsCodableJSON() throws {
+        // Same Codable shape as ReminderCore.ImageInput (Data encodes as base64);
+        // Runtime tests stay free of a Core dependency.
+        struct ImageInput: Codable, Equatable {
+            var fileName: String
+            var contentType: String
+            var bytes: Data
+        }
+        let raw = Data(repeating: 0xA5, count: 16 * 1024 * 1024)
+        let image = ImageInput(fileName: "photo.heic", contentType: "image/heic", bytes: raw)
+        let request = try JSONEncoder().encode(image)
+        // Base64 expansion alone is ~21.34 MiB, past the former 16 MiB wire limit.
+        #expect(request.count > 21 * 1024 * 1024)
+        let reply = run("echo", data: request, deadline: 60)
+        guard case .result(let echoed) = reply.outcome else { Issue.record("\(reply.outcome)"); return }
+        #expect(reply.issue == nil)
+        #expect(echoed == request)
+        #expect(try JSONDecoder().decode(ImageInput.self, from: echoed) == image)
+    }
+
     @Test func stderrSaturationAndConcurrentPipes() {
         // All-slash base64 also verifies the JSON encoder does not double the wire size.
         let data = Data(repeating: 255, count: RuntimeLimits.payloadBytes)

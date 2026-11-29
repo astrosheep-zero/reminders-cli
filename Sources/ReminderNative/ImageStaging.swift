@@ -22,25 +22,22 @@ final class ImageStaging {
             for (index, image) in input.enumerated() {
                 total += image.bytes.count
                 guard total <= 16 * 1024 * 1024 else { throw Failure(.invalidInput, "Image bytes exceed the 16 MiB request limit") }
-                let dimensions = try Self.validate(image)
-                let type = UTType(image.contentType) ?? UTType(mimeType: image.contentType)
-                let url = directory.appendingPathComponent("\(index).\(type?.preferredFilenameExtension ?? "image")")
+                let format = try Self.validate(image)
+                let url = directory.appendingPathComponent("\(index).\(format.type.preferredFilenameExtension ?? "image")")
                 let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 guard fd >= 0 else { throw Failure(.io, "Cannot create restricted image staging file") }
-                do {
-                    try image.bytes.withUnsafeBytes { buffer in
-                        var written = 0
-                        while written < buffer.count {
-                            let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: written), buffer.count - written)
-                            if count < 0, errno == EINTR { continue }
-                            guard count > 0 else { throw Failure(.io, "Cannot write staged image bytes") }
-                            written += count
-                        }
+                defer { close(fd) }
+                try image.bytes.withUnsafeBytes { buffer in
+                    var written = 0
+                    while written < buffer.count {
+                        let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: written), buffer.count - written)
+                        if count < 0, errno == EINTR { continue }
+                        guard count > 0 else { throw Failure(.io, "Cannot write staged image bytes") }
+                        written += count
                     }
-                    guard fsync(fd) == 0 else { throw Failure(.io, "Cannot flush staged image") }
-                    close(fd)
-                } catch { close(fd); throw error }
-                staged.append(["url": url, "width": dimensions.0, "height": dimensions.1])
+                }
+                guard fsync(fd) == 0 else { throw Failure(.io, "Cannot flush staged image") }
+                staged.append(["url": url, "width": format.width, "height": format.height])
             }
             images = staged
         } catch {
@@ -48,7 +45,7 @@ final class ImageStaging {
             throw error
         }
     }
-    static func validate(_ image: ImageInput) throws -> (Int, Int) {
+    static func validate(_ image: ImageInput) throws -> (type: UTType, width: Int, height: Int) {
         guard !image.bytes.isEmpty, image.bytes.count <= 16 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(image.bytes as CFData, nil),
               CGImageSourceGetCount(source) == 1,
@@ -61,7 +58,7 @@ final class ImageStaging {
               CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) != nil else {
             throw Failure(.invalidInput, "Image must be a decodable single-frame image with matching content type and bounded dimensions")
         }
-        return (width, height)
+        return (declared, width, height)
     }
     /// Every attachment must be independent of the lease, and each input needs a
     /// distinct newly added attachment ID. Metadata proves native consumption;

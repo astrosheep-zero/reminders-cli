@@ -78,9 +78,9 @@ BOOL RNPreflight(NSArray<NSString *> *features, NSError **error) {
             @"group.create": @"REMSaveRequest addGroupWithName:toAccountGroupContextChangeItem: @ @ @",
             @"group.rename": @"REMListStorage setName: v @",
             @"section.create": @"REMSaveRequest addListSectionWithDisplayName:toListSectionContextChangeItem: @ @ @",
-            @"section.rename": @"REMListSectionStorage setDisplayName: v @",
+            @"section.rename": @"REMSaveRequest updateListSection: @ @; REMListSectionStorage setDisplayName: v @",
             @"section.move": @"REMListSectionContextChangeItem setUnsavedSectionIDsOrdering: v @; REMListSectionContextChangeItem setShouldUpdateSectionsOrdering: v B",
-            @"section.delete": @"REMListSectionChangeItem removeFromList v",
+            @"section.delete": @"REMSaveRequest updateListSection: @ @; REMListSectionChangeItem removeFromList v",
             @"smart.create": @"REMSaveRequest addCustomSmartListWithName:toAccountChangeItem:smartListObjectID: @ @ @ @",
             @"smart.update": @"REMSmartListStorage setFilterData: v @; REMSmartListCustomContextChangeItem setName: v @; REMSmartListCustomContextChangeItem setColor: v @; REMSmartListCustomContextChangeItem setBadge: v @; REMSmartListStorage setMinimumSupportedVersion: v q; REMSmartListStorage setEffectiveMinimumSupportedVersion: v q",
             @"smart.delete": @"REMSmartListChangeItem removeFromParentWithAccountChangeItem: v @",
@@ -96,6 +96,12 @@ BOOL RNPreflight(NSArray<NSString *> *features, NSError **error) {
             if (!signatures) Unsupported([@"Unknown native capability token: " stringByAppendingString:feature]);
             if (([key isEqual:@"smart.find"] || [key isEqual:@"reminder.find"] || [key isEqual:@"tags.read"]) && ![[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/ReminderKitInternal.framework"] load])
                 Unsupported(@"Native query evaluator unavailable");
+            if ([key hasPrefix:@"section."]) {
+                CheckSignatures(@"REMStore fetchEligibleDefaultListsWithError: @ ^@; REMListStorage objectID @; REMListSectionStorage objectID @; REMObjectID uuid @");
+                if (![key isEqual:@"section.create"]) CheckSignature(@"REMStore fetchListSectionsWithListObjectID:error: @ @ ^@");
+            }
+            if ([key isEqual:@"section.create"] || [key isEqual:@"section.move"])
+                CheckSignatures(@"REMSaveRequest updateList: @ @; REMListChangeItem sectionsContextChangeItem @");
             CheckSignatures(signatures);
         }
         return @YES;

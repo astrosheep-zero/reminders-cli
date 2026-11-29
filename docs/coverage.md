@@ -4,20 +4,20 @@ This is a feature reference, not a certification of native or account-specific b
 
 ## Supported feature families
 
-Every data family below is available through both CLI and MCP from the same facade schema and dispatch. `setup` is CLI-only.
+All families below are exposed by the [CLI](cli.md). `setup` is the only command that can prompt for access.
 
 - Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Find supports native text/list/status/tag/smart-list criteria and pagination; show and update use direct by-ID lookup and native title-equals resolution. Ambiguous names refuse.
 - Reminder fields: title, notes, URL, priority, flagged, urgent, completion, tags, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
 - Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort and ordering.
 - Groups: enumerate, add, rename, delete. Nonempty group deletion refuses.
-- Sections: list-scoped listing, add, sparse rename/reorder/combined edit, delete. The neighbor must belong to the same list.
+- Sections: list-scoped listing, add, sparse rename/reorder/combined edit, delete. `sections add --before|--after` creates and orders in one native save. A neighbor must belong to the same list.
 - Tags: counts, enumeration, rename/merge, remove. Tag reads count native-selected IDs; mutations use native label identities and verify receipt membership.
 - Smart lists: native CRUD and content evaluation, with explicitly modeled tag/date/priority/flagged/list/location filters.
 - Templates: native list/save, create with optional completed items, instantiate with an optional new-list name, and delete.
 - Soft deletion and recovery: journaled intent before save, known root/children and saved parent evidence, strict restore readback. Scope is `toolOnly`, never all-system Recently Deleted. No permanent purge.
 - Diagnostics: `doctor` inspects bundle metadata and the static signature without prompting; the sentinel read runs only when full access is already granted.
 
-Reads and mutations use stable typed JSON with a `kind` discriminator. Sparse edits distinguish absent, set and explicit clear. Version checks are optimistic read/check/save, not atomic cross-device compare-and-swap.
+Reads and mutations use typed JSON with a `kind` discriminator and civil ISO date strings. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
 
 ## Intentional refusals and unsupported native shapes
 
@@ -31,12 +31,12 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 - A smart list containing unknown native filters is preserved on read but read-only. Every edit, including rename-only, refuses as deliberate safety policy.
 - Cross-list parenting, nesting deeper than one level, self-parenting, parent moves with children, and invalid section or neighbor references refuse.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
-- No invitations, permanent purge, broad cleanup, batch command, account selection or generic native RPC exists.
-- Search `scope`, assignee/date-range query filters and other unverified criterion encodings are rejected by the shared schema.
+- No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
+- Ordinary search does not expose scope, assignee, or date-range criteria. Smart lists can use supported civil-date filters.
 
 ## Images and permissions
 
-Ordinary reminder reads and image add/remove use attachment metadata only. Only the explicit `reminder image` command reads bytes.
+Ordinary reminder reads and image removal use attachment metadata only. `add`/`edit --image` supply up to 16 MiB of raw input bytes through the 24 MiB worker payload. Only explicit `reminder image` reads existing attachment bytes; `--out <path>` writes them atomically.
 
 The isolated worker disclaims the caller's TCC responsibility, so an explicit byte read is attributed to the packaged `Reminder.app`. Without Full Disk Access for that app, macOS returns `NSCocoaErrorDomain/257` and the command reports `permission` (exit 3). Grant Full Disk Access to `Reminder.app` under System Settings > Privacy & Security > Full Disk Access, then retry:
 
@@ -52,4 +52,6 @@ A successful save means local-system acceptance on this Mac. It is not independe
 
 ## Evidence status
 
-Offline tests cover facade schemas, Core validation and journal behavior, native translation, capability preflight, worker isolation, cancellation, MCP protocol and result envelopes using fixtures and injected subprocesses. They never request permission, open a real Reminders store or modify user data. Earlier signed builds were exercised against live data for broad command families, but those results belong to their recorded builds; new sparse smart-list, section and image-error paths are covered offline unless separately noted. Live smoke testing is explicit opt-in and restricted to fixtures created by that run.
+Offline tests cover flat CLI parsing, Core validation and journals, native translation and ABI preflight, single-save section ordering, worker isolation and cancellation, per-item batch receipts, and a 16 MiB image round trip. They never request permission, open a real Reminders store, or modify user data. Earlier signed builds were exercised against live data; those results do not certify v0.4.0.
+
+`scripts/live-smoke` is not part of verification. It requires already granted access and fresh explicit opt-in (`REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA`). It creates run-owned fixtures, verifies exact IDs, and stops without cleanup on failure or uncertainty. Its receipts may be needed to inspect remaining fixtures.

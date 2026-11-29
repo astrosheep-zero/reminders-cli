@@ -1,93 +1,58 @@
-import Foundation
-import ReminderFacade
+import ReminderCore
 
 extension OutputEnvelope {
     func text() throws -> String {
-        let notes = warnings.map { "warning: \($0)\n" }.joined()
-        if let error {
-            let affected = error.affectedIDs.isEmpty ? "" : "affectedIDs: \(error.affectedIDs.joined(separator: ", "))\n"
-            return "\(status.rawValue): \(error.code.rawValue): \(error.message)\n" + affected + notes
-        }
-        return (result.map(HumanOutput.render) ?? "ok\n") + notes
+        var lines = error.map { ["\(status.rawValue): \($0.code.rawValue): \($0.message)"] } ?? []
+        if let ids = error?.affectedIDs, !ids.isEmpty { lines.append("affectedIDs: " + ids.joined(separator: ", ")) }
+        if let result, error == nil || result.kind == .batch { lines += try result.render() }
+        lines += warnings.map { "warning: \($0)" }
+        return (lines.isEmpty ? ["ok"] : lines).joined(separator: "\n") + "\n"
     }
 }
 
-enum HumanOutput {
-    static func render(_ result: JSONValue) -> String {
-        let root = result.object, kind = root["kind"]?.string ?? "result"
+private extension ResultDTO {
+    func render() throws -> [String] {
         switch kind {
-        case "reminders": return rows(root["reminders"]) { reminder($0.object) }
-        case "mutation":
-            let mutation = root["mutation"]?.object ?? [:]
-            var lines = ["Changed \(mutation["count"]?.integer ?? 0) record(s)."]
-            lines += mutation["affectedIDs"]?.array.map { $0.string ?? "?" } ?? []
-            lines += mutation["reminders"]?.array.map { reminder($0.object) } ?? []
-            lines += mutation["lists"]?.array.map { entity($0.object, kind: "lists") } ?? []
-            return lines.joined(separator: "\n") + "\n"
-        case "deleted":
-            return "Deletion history: toolOnly (not system Recently Deleted)\n" + rows(root["entries"]) { entry in
-                let item = entry.object
-                return "\(item["id"]?.string ?? "?")  \(item["title"]?.string ?? "")  [\(item["state"]?.string ?? "?")]  list=\(item["listID"]?.string ?? "?")"
+        case .help: return [help ?? ""]
+        case .version: return [version ?? ""]
+        case .image: return ["Image: \(fileName ?? "?") (\(contentType ?? "?")), \(byteCount ?? 0) bytes → \(savedPath ?? "JSON")"]
+        case .reminders: return try rows(reminders?.map(Self.reminder))
+        case .mutation:
+            guard let mutation else { return [] }
+            return try ["Changed \(mutation.count) record(s)."] + mutation.affectedIDs + mutation.reminders.map(Self.reminder) + mutation.lists.map(Self.list)
+        case .deleted:
+            return ["Deletion history: toolOnly (not system Recently Deleted)"] + rows(entries?.map {
+                "\($0.id)  \($0.title)  [\($0.state.rawValue)]  list=\($0.listID)"
+            })
+        case .lists: return rows(lists?.map(Self.list))
+        case .groups: return rows(groups?.map { "\($0.id)  \($0.name)" })
+        case .sections: return rows(sections?.map { "\($0.id)  \($0.name)  list=\($0.listID)" })
+        case .tags: return rows(tags?.map { "\($0.name)  open=\($0.openCount) total=\($0.totalCount)" })
+        case .smartLists: return rows(smartLists?.map { "\($0.id)  \($0.name)" })
+        case .templates: return rows(templates?.map { "\($0.id)  \($0.name)" })
+        case .catalog:
+            guard let c = catalog else { return [] }
+            return ["lists: \(c.lists.count); groups: \(c.groups.count); sections: \(c.sections.count); tags: \(c.tags.count); smart lists: \(c.smartLists.count); templates: \(c.templates.count); use --json for records."]
+        case .diagnostics:
+            guard let d = diagnostics else { return [] }
+            let checks = [("bundle", d.bundle), ("signature", d.signature), ("readProbe", d.readProbe), ("tccOwnership", d.tccOwnership)]
+            return ["authorization: \(d.authorization)", "sandbox: \(d.sandbox)", "buildID: \(d.buildID)"] + checks.map { name, check in
+                "\(name): \(check.status.rawValue) — \(check.message)" + (check.error.map { " (\($0.code.rawValue): \($0.message))" } ?? "")
+            } + ["declared capabilities: \(d.capabilities.count) entries; use --json for details"]
+        case .batch:
+            return try ["Batch: \(completedCount ?? 0)/\(totalCount ?? 0) succeeded."] + (items ?? []).flatMap { item in
+                try ["[\(item.index)] \(item.status.rawValue)"] + (item.result?.render().map { "  " + $0 } ?? [])
             }
-        case "diagnostics":
-            let d = root["diagnostics"]?.object ?? [:]
-            var lines = ["authorization: \(d["authorization"]?.string ?? "unknown")", "sandbox: \(d["sandbox"]?.string ?? "unknown")", "buildID: \(d["buildID"]?.string ?? "unknown")"]
-            for key in ["bundle", "signature", "readProbe", "tccOwnership"] {
-                let check = d[key]?.object ?? [:]
-                lines.append("\(key): \(check["status"]?.string ?? "unverified") — \(check["message"]?.string ?? "")")
-                if let error = check["error"] { lines.append("  \(error.object["code"]?.string ?? "backend"): \(error.object["message"]?.string ?? "")") }
-            }
-            lines.append("declared capabilities: \(d["capabilities"]?.array.count ?? 0) entries; use --json for details")
-            return lines.joined(separator: "\n") + "\n"
-        case "lists", "groups", "sections", "tags", "smartLists", "templates":
-            return rows(root[kind]) { entity($0.object, kind: kind) }
-        case "catalog":
-            let catalog = root["catalog"]?.object ?? [:]
-            return ["lists", "groups", "sections", "tags", "smartLists", "templates"].map { "\($0): \(catalog[$0]?.array.count ?? 0)" }.joined(separator: "; ") + "; use --json for records.\n"
-        case "image":
-            let image = root["image"]?.object ?? [:]
-            return "Image: \(image["fileName"]?.string ?? "?") (\(image["contentType"]?.string ?? "?")); use --json for base64 bytes.\n"
-        case "help": return (root["help"]?.string ?? "") + "\n"
-        case "version": return (root["version"]?.string ?? "") + "\n"
-        default: return "ok (\(kind)); use --json for complete fields.\n"
         }
     }
-    private static func rows(_ value: JSONValue?, format: (JSONValue) -> String) -> String {
-        let values = value?.array ?? []
-        return values.isEmpty ? "No records.\n" : values.map(format).joined(separator: "\n") + "\n"
+    func rows(_ values: [String]?) -> [String] { values.flatMap { $0.isEmpty ? nil : $0 } ?? ["No records."] }
+    static func reminder(_ item: Reminder) throws -> String {
+        let f = item.fields
+        let due = f.due.map { "  due=\($0.iso8601)" } ?? "", start = f.start.map { "  start=\($0.iso8601)" } ?? ""
+        return "\(item.id)  \(f.completed ? "[x]" : "[ ]") \(f.title)\(due)\(start)  list=\(f.listID)  version=\(try item.version())"
     }
-    private static func reminder(_ item: [String: JSONValue]) -> String {
-        let fields = item["fields"]?.object ?? [:]
-        let status = fields["completed"] == .bool(true) ? "[x]" : "[ ]"
-        var line = "\(item["id"]?.string ?? "?")  \(status) \(fields["title"]?.string ?? "")"
-        if let due = fields["due"] { line += "  due=\(date(due))" }
-        line += "  list=\(fields["listID"]?.string ?? "?")"
-        if let version = item["version"]?.string { line += "  version=\(version)" }
-        return line
+    static func list(_ list: ReminderList) -> String {
+        let members = list.members.map { "\($0.name)(\($0.id))" }.joined(separator: ",")
+        return "\(list.id)  \(list.fields.name)" + (list.isDefault ? "  [default]" : "") + (members.isEmpty ? "" : "  members=" + members)
     }
-    private static func entity(_ item: [String: JSONValue], kind: String) -> String {
-        let fields = item["fields"]?.object ?? item
-        var line = "\(item["id"]?.string ?? "")  \(fields["name"]?.string ?? "?")"
-        if kind == "tags" { line += "  open=\(item["openCount"]?.integer ?? 0) total=\(item["totalCount"]?.integer ?? 0)" }
-        if item["isDefault"] == .bool(true) { line += "  [default]" }
-        if let members = item["members"]?.array, !members.isEmpty {
-            line += "  members=" + members.map { "\($0.object["name"]?.string ?? "?")(\($0.object["id"]?.string ?? "?"))" }.joined(separator: ",")
-        }
-        if let list = item["listID"]?.string { line += "  list=\(list)" }
-        return line.trimmingCharacters(in: .whitespaces)
-    }
-    private static func date(_ value: JSONValue) -> String {
-        let data = value.object, timed = data["kind"]?.string == "localDateTime"
-        let day = data["value"]?.object ?? [:]
-        var text = String(format: "%04d-%02d-%02d", day["year"]?.integer ?? 0, day["month"]?.integer ?? 0, day["day"]?.integer ?? 0)
-        if timed { text += String(format: "T%02d:%02d:%02d", data["hour"]?.integer ?? 0, data["minute"]?.integer ?? 0, data["second"]?.integer ?? 0) }
-        return text
-    }
-}
-
-private extension JSONValue {
-    var object: [String: JSONValue] { if case .object(let value) = self { value } else { [:] } }
-    var array: [JSONValue] { if case .array(let value) = self { value } else { [] } }
-    var string: String? { if case .string(let value) = self { value } else { nil } }
-    var integer: Int? { if case .number(let value) = self, value >= Decimal(Int.min), value <= Decimal(Int.max) { NSDecimalNumber(decimal: value).intValue } else { nil } }
 }

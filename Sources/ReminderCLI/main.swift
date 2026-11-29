@@ -3,19 +3,11 @@ import Darwin
 import ReminderCore
 import ReminderRuntime
 import ReminderNative
-import ReminderFacade
 
 func worker() -> Int32 {
     do {
         let channel = try WorkerChannel(buildID: BuildIdentity.current)
-        let data = try channel.readRequest()
-        let request: WorkerRequest
-        do { request = try JSONDecoder().decode(WorkerRequest.self, from: data) }
-        catch {
-            let response = WorkerResponse.operation(ExecutionResult(status: .failed, error: Failure(.invalidInput, "Malformed typed worker request")))
-            try channel.finish(result: JSONEncoder().encode(response))
-            return 0
-        }
+        let request = try JSONDecoder().decode(WorkerRequest.self, from: channel.readRequest())
         let composition = WorkerComposition(
             backend: { NativeReminderBackend() },
             diagnose: { allowProbe in
@@ -30,7 +22,7 @@ func worker() -> Int32 {
             }
         )
         let response = composition.execute(request, beforeMutation: { try channel.mutationStarted() })
-        try channel.finish(result: JSONEncoder().encode(response))
+        try channel.finish(result: workerPayload(response))
         return 0
     } catch {
         // Do not emit a definite-failure Core envelope after a possible save/authorization change.

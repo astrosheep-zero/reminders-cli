@@ -2,7 +2,6 @@ import Foundation
 import Testing
 import ReminderCore
 @testable import ReminderCLI
-@testable import ReminderFacade
 
 struct DoctorAndTextTests {
     @Test func doctorProbesOnlyWithPriorFullAccessAndNeverPrompts() {
@@ -43,37 +42,54 @@ struct DoctorAndTextTests {
         let outside = Doctor.inspect(executable: directory.appendingPathComponent("reminder")) { _ in Issue.record("No bundle signature should be checked"); return .init(status: .passed, message: "") }
         #expect(outside.0.status == .failed); #expect(outside.1.status == .skipped)
     }
-    @Test func versionAndHelpEnvelopesCarryExactSchemas() throws {
-        let version = try #require(try localEnvelope(.version))
-        guard case .object(let metadata)? = version.result else { Issue.record("Missing version fields"); return }
-        #expect(metadata["kind"] == .string("version")); #expect(metadata["version"] == .string("0.3.0"))
-        #expect(metadata["buildID"] == .string(BuildIdentity.current))
-        let global = try #require(try localEnvelope(.help(nil)))
-        guard case .object(let fields)? = global.result, case .string(let text)? = fields["help"] else { Issue.record("Missing global help"); return }
-        #expect(text.contains("--version")); #expect(text.contains("Use 'reminder COMMAND --help [--json]' to inspect exact CLI options and JSON inputSchema."))
-        #expect(!text.contains("facade-api"))
-        for name in ["add", "sections edit", "setup"] {
-            let envelope = try #require(try localEnvelope(.help(name)))
-            guard case .object(let data)? = envelope.result, case .string(let rendered)? = data["help"] else { Issue.record("Missing \(name) help"); continue }
-            #expect(!rendered.contains("facade-api"))
-            let spec = FacadeOperations.definitions.first { $0.name == name }
-            #expect(data["inputSchema"] == spec?.inputSchema)
-            if let spec { #expect(data["tool"] == .string(spec.toolName)) }
-            if name == "add" { #expect(rendered.contains("Input JSON Schema:")); #expect(rendered.contains("\"title\"")) }
+    @Test func helpAndVersionAreConciseLocalAnswers() throws {
+        for flag in ["-V", "--version", "version"] {
+            let invocation = try CLIParser.parse([flag, "--json"])
+            let result = try #require(try localEnvelope(invocation.request)?.result)
+            #expect(invocation.json && result.kind == .version)
+            #expect(result.version == "0.4.0" && result.buildID == BuildIdentity.current)
         }
-        #expect(throws: Failure.self) { try CLIParser.parse(["help", "mcp"]) }
+        let global = try #require(try localEnvelope(CLIParser.parse(["-h"]).request))
+        #expect(try global.text().split(separator: "\n", omittingEmptySubsequences: false).count <= 31)
+        let command = try #require(try localEnvelope(CLIParser.parse(["sections", "edit", "--help"]).request))
+        #expect(command.result?.command == "sections edit")
+        let text = try command.text()
+        #expect(text.contains("--before") && text.contains("Example:"))
     }
-    @Test func commonResultsRenderConciseHumanRowsWithVersion() throws {
-        let item = Reminder(id: "fixture-id", fields: ReminderFields(title: "Buy milk", listID: "fixture-list", due: .date(CalendarDate(2030, 2, 3))))
-        let show = try Presentation.output(.operation(ExecutionResult(status: .ok, result: .reminders([item]))))
-        let text = try show.text()
-        #expect(text.contains("fixture-id")); #expect(text.contains("Buy milk")); #expect(text.contains("2030-02-03"))
+    @Test func reminderOutputUsesCivilDatesAndUTCMetadata() throws {
+        let fields = ReminderFields(title: "Buy milk", listID: "L", due: .date(CalendarDate(2030, 2, 3)),
+            start: .localDateTime(CalendarDate(2030, 2, 2), hour: 9, minute: 30, second: 0),
+            recurrence: Recurrence(frequency: .daily, end: .until(CalendarDate(2030, 3, 3))))
+        let item = Reminder(id: "R", fields: fields, creationDate: Date(timeIntervalSince1970: 0))
+        let output = OutputEnvelope(result: ResultDTO(.reminders([item])))
+        let text = try output.text()
+        #expect(text.contains("due=2030-02-03  start=2030-02-02T09:30:00"))
         #expect(text.contains(try item.version()))
-        let list = ReminderList(id: "list-id", fields: ListFields(name: "Work"), isDefault: true)
-        let lists = try Presentation.output(.operation(ExecutionResult(status: .ok, result: .catalog(Catalog(lists: [list]), scope: .lists))))
-        #expect(try lists.text().contains("list-id")); #expect(try lists.text().contains("Work"))
-        let mutation = try Presentation.output(.operation(ExecutionResult(status: .ok, result: .mutation(MutationResult(affectedIDs: [item.id], reminders: [item])))))
-        #expect(try mutation.text().contains("Changed 1 record"))
-        #expect(try mutation.text().contains("fixture-id"))
+        let root = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
+        let body = try #require(root["result"] as? [String: Any])
+        let row = try #require((body["reminders"] as? [[String: Any]])?.first)
+        let record = try #require(row["fields"] as? [String: Any])
+        #expect(row["creationDate"] as? String == "1970-01-01T00:00:00Z")
+        #expect(record["due"] as? String == "2030-02-03")
+        #expect(record["start"] as? String == "2030-02-02T09:30:00")
+        let recurrence = try #require(record["recurrence"] as? [String: Any])
+        let end = try #require(recurrence["end"] as? [String: String])
+        #expect(end == ["kind": "until", "value": "2030-03-03"])
+        #expect(row["version"] as? String == (try item.version()))
+    }
+    @Test func savingImageReplacesFileAndOmitsBase64FromReceipt() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-output-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([9]).write(to: url)
+        let image = ImageInput(fileName: "example.png", contentType: "image/png", bytes: Data([1, 2, 3]))
+        var output = OutputEnvelope(result: ResultDTO(.image(image)))
+        #expect(String(decoding: try output.json(), as: UTF8.self).contains(#""bytes":"AQID""#))
+        try saveImage(&output, to: url.path)
+        #expect(try Data(contentsOf: url) == image.bytes)
+        #expect(output.result?.bytes == nil && output.result?.byteCount == 3 && output.result?.savedPath == url.path)
+        let json = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
+        let receipt = try #require(json["result"] as? [String: Any])
+        #expect(receipt["kind"] as? String == "image" && receipt["bytes"] == nil)
+        #expect(receipt["savedPath"] as? String == url.path)
     }
 }

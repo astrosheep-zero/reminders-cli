@@ -4,6 +4,20 @@ import ReminderCore
 /// Stored ReminderKit filter schema. Unknown fields remain opaque bytes on reads;
 /// they are never dropped, evaluated in Swift, or sent back as guessed edits.
 enum SmartFilters {
+    private static func selection(_ names: [String], any: Bool) -> [String: Any] {
+        ["include": names, "exclude": [String](), "operation": any ? "or" : "and"]
+    }
+    private static func selection(_ value: Any?, allowDefault: Bool = false) -> (include: [String], any: Bool)? {
+        guard let object = value as? [String: Any], Set(object.keys).isSubset(of: ["include", "exclude", "operation"]),
+              let include = object["include"] as? [String], let exclude = object["exclude"] as? [String], exclude.isEmpty else { return nil }
+        if allowDefault, object["operation"] == nil { return (include, false) }
+        guard let operation = object["operation"] as? String, ["and", "or"].contains(operation) else { return nil }
+        return (include, operation == "or")
+    }
+    private static let locations: [LocationFilter: [String: String]] = [
+        .none: ["noLocation": ""], .gettingInCar: ["vehicle": "connected"], .gettingOutOfCar: ["vehicle": "disconnected"]
+    ]
+
     static func changes(_ patch: SmartListPatch, clear: [SmartListClear]) throws -> [String: Any] {
         try patch.validate(clear: clear)
         var result: [String: Any] = [:]
@@ -25,17 +39,14 @@ enum SmartFilters {
             switch filter {
             case .unknown: throw Failure(.unsupported, "Editing unknown native smart-filter fields is unsupported")
             case .tags(let names, let match):
-                pair = ("hashtags", ["hashtags": ["include": names, "exclude": [], "operation": match == .all ? "and" : "or"]])
+                pair = ("hashtags", ["hashtags": selection(names, any: match == .any)])
             case .flagged(let flag): pair = ("flagged", flag)
-            case .lists(let ids): pair = ("lists", ["include": ids, "exclude": [], "operation": ids.count > 1 ? "or" : "and"])
+            case .lists(let ids): pair = ("lists", selection(ids, any: ids.count > 1))
             case .priorities(let priorities): pair = ("priorities", priorities.map(\.rawValue))
             case .date(let date): pair = ("date", try storedDate(date))
             case .location(let location):
-                switch location {
-                case .none: pair = ("location", ["noLocation": ""])
-                case .gettingInCar: pair = ("location", ["vehicle": "connected"])
-                case .gettingOutOfCar: pair = ("location", ["vehicle": "disconnected"])
-                }
+                guard let stored = locations[location] else { throw Failure(.unsupported, "Unsupported native smart location") }
+                pair = ("location", stored)
             }
             root[pair.0] = pair.1
         }
@@ -89,26 +100,18 @@ enum SmartFilters {
                     decoded = .priorities(strings.map { Priority(rawValue: $0)! })
                 } else { decoded = nil }
             case "lists":
-                if let object = value as? [String: Any], Set(object.keys).isSubset(of: ["include", "exclude", "operation"]),
-                   let ids = object["include"] as? [String], let excluded = object["exclude"] as? [String], excluded.isEmpty,
-                   (object["operation"] == nil || ["and", "or"].contains(object["operation"] as? String ?? "")),
-                   (ids.count <= 1 || object["operation"] as? String == "or") { decoded = .lists(ids) }
-                else { decoded = nil }
+                if let selection = selection(value, allowDefault: true), selection.include.count <= 1 || selection.any {
+                    decoded = .lists(selection.include)
+                } else { decoded = nil }
             case "hashtags":
-                if let outer = value as? [String: Any], Set(outer.keys) == ["hashtags"], let object = outer["hashtags"] as? [String: Any],
-                   Set(object.keys) == ["include", "exclude", "operation"], let included = object["include"] as? [String],
-                   let excluded = object["exclude"] as? [String], excluded.isEmpty,
-                   let op = object["operation"] as? String, ["and", "or"].contains(op) {
-                    decoded = .tags(included, match: op == "and" ? .all : .any)
+                if let outer = value as? [String: Any], Set(outer.keys) == ["hashtags"],
+                   let selection = selection(outer["hashtags"]) {
+                    decoded = .tags(selection.include, match: selection.any ? .any : .all)
                 } else { decoded = nil }
             case "date": decoded = try decodeDate(value).map(SmartFilter.date)
             case "location":
-                if let object = value as? [String: Any], object.count == 1 {
-                    if object["noLocation"] as? String == "" { decoded = .location(.none) }
-                    else if object["vehicle"] as? String == "connected" { decoded = .location(.gettingInCar) }
-                    else if object["vehicle"] as? String == "disconnected" { decoded = .location(.gettingOutOfCar) }
-                    else { decoded = nil }
-                } else { decoded = nil }
+                let object = value as? [String: String]
+                decoded = locations.first(where: { $0.value == object }).map { .location($0.key) }
             default: decoded = nil
             }
             filters.append(try decoded ?? opaque(key, value))

@@ -9,12 +9,16 @@ public final class NativeReminderBackend: ReminderBackend {
     private var bridge: RNBridge?
     private let openBridge: () throws -> RNBridge
     private let permission: () -> String
+    private let preflight: ([String]) throws -> Void
 
     public convenience init() {
         self.init(openBridge: { try RNBridge.open() }, permission: Self.authorizationStatus)
     }
-    init(openBridge: @escaping () throws -> RNBridge, permission: @escaping () -> String) {
-        self.openBridge = openBridge; self.permission = permission
+    init(openBridge: @escaping () throws -> RNBridge, permission: @escaping () -> String,
+         preflight: @escaping ([String]) throws -> Void = NativeReminderBackend.checkFeatures) {
+        self.openBridge = openBridge
+        self.permission = permission
+        self.preflight = preflight
     }
     public static func authorizationStatus() -> String {
         switch RNAuthorizationStatus() {
@@ -63,7 +67,7 @@ public final class NativeReminderBackend: ReminderBackend {
         } else { code = .backend }
         return Failure(code, native.localizedDescription, affectedIDs: native.userInfo["affectedIDs"] as? [String] ?? [])
     }
-    private func checkFeatures(_ features: [String]) throws {
+    private static func checkFeatures(_ features: [String]) throws {
         var error: NSError?
         guard RNPreflight(features, &error) else { throw Self.failure(error ?? NSError(domain: RNErrorDomain, code: 1)) }
     }
@@ -74,13 +78,9 @@ public final class NativeReminderBackend: ReminderBackend {
             var features: [String] = []
             switch command {
             case .create(let draft):
-                features = ["reminder.create"] + Array(try Translation.creationFields(draft.fields).keys)
-                for image in draft.images { _ = try ImageStaging.validate(image) }
-                if !draft.images.isEmpty { features.append("addImages") }
+                features = try reminderFeatures("reminder.create", Translation.creationFields(draft.fields), images: draft.images)
             case .update(_, _, let patch):
-                features = ["reminder.update"] + Array(try Translation.patch(patch).keys)
-                for image in patch.addImages { _ = try ImageStaging.validate(image) }
-                if !patch.addImages.isEmpty { features.append("addImages") }
+                features = try reminderFeatures("reminder.update", Translation.patch(patch), images: patch.addImages)
             case .smartList(.create(let smart)):
                 _ = try SmartFilters.data(smart.filters, match: smart.match); _ = try Translation.color(smart.color)
                 features = ["smart.create", "smart.update", "appearance"]
@@ -100,7 +100,8 @@ public final class NativeReminderBackend: ReminderBackend {
             case .group(.create): features = ["group.create"]
             case .group(.rename): features = ["group.rename"]
             case .group(.delete): features = ["group.delete"]
-            case .section(.create): features = ["section.create"]
+            case .section(.create(_, _, let position)):
+                features = position == nil ? ["section.create"] : ["section.create", "section.move"]
             case .section(.update(_, _, let patch)):
                 try patch.validate()
                 if patch.name != nil { features.append("section.rename") }
@@ -117,7 +118,7 @@ public final class NativeReminderBackend: ReminderBackend {
                 if !(query.tags ?? []).isEmpty || !(query.excludeTags ?? []).isEmpty { features.append("tags.read") }
             default: break
             }
-            if !features.isEmpty { try checkFeatures(features) }
+            if !features.isEmpty { try preflight(features) }
             // Resolved account capability checks are reads before mutationStarted.
             // Initial unresolved names defer to Core's normalized second preflight.
             if case .restore(_, let list) = command, let list, UUID(uuidString: list) != nil {
@@ -128,6 +129,10 @@ public final class NativeReminderBackend: ReminderBackend {
                 switch action { case .rename(let name, _), .delete(let name, _): try store().validateTag(name) }
             }
         }
+    }
+    private func reminderFeatures(_ operation: String, _ fields: [String: Any], images: [ImageInput]) throws -> [String] {
+        for image in images { _ = try ImageStaging.validate(image) }
+        return [operation] + Array(fields.keys) + (images.isEmpty ? [] : ["addImages"])
     }
     private func rawReminder(_ id: String, concealed: Bool = false, imageBytes: Bool = false) throws -> [String: Any]? {
         try Translation.object(try store().reminder(id, concealed: concealed, imageBytes: imageBytes))
@@ -178,10 +183,10 @@ public final class NativeReminderBackend: ReminderBackend {
             color: Translation.color(raw["color"] as? [String: Any]), icon: raw["icon"] as? String)
     }
     public func reminders(listID: String?) throws -> [Reminder] {
-        try serialized { try checkFeatures(["reminder.list"]); return try readReminders(listID: listID) }
+        try serialized { try preflight(["reminder.list"]); return try readReminders(listID: listID) }
     }
     public func reminders(matchingTitle title: String) throws -> [Reminder] {
-        try serialized { try checkFeatures(["reminder.title"]); return try store().reminders(matchingTitle: title).map(Translation.reminder) }
+        try serialized { try preflight(["reminder.title"]); return try store().reminders(matchingTitle: title).map(Translation.reminder) }
     }
     public func find(_ query: ReminderQuery) throws -> [Reminder] {
         try serialized {
@@ -362,7 +367,8 @@ public final class NativeReminderBackend: ReminderBackend {
             try checkSupport(for: .section(action))
             let native = try store()
             switch action {
-            case .create(let list, let name): return MutationResult(affectedIDs: [try native.createSection(name, list: list)])
+            case .create(let list, let name, let position):
+                return MutationResult(affectedIDs: [try native.createSection(name, list: list, position: position.map(Translation.position))])
             case .update(let list, let id, let patch):
                 var changes: [String: Any] = [:]
                 if let name = patch.name { changes["name"] = name }

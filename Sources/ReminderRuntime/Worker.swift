@@ -15,38 +15,31 @@ public final class WorkerChannel: @unchecked Sendable {
         guard validBuildID(buildID) else { throw RuntimeIssue.invalidConfiguration }
         self.input = input
         self.output = output
-        try write(Frame(type: "hello", buildID: buildID))
+        try write(.hello(buildID))
     }
 
     /// Reads exactly one bounded request line and requires EOF after it.
     /// RuntimeClient closes stdin after sending the line; a second request is forbidden.
     public func readRequest() throws -> Data {
-        try lock.withLock {
-            guard state == .announced else { throw RuntimeIssue.unexpectedFrame }
-            do {
-                var parser = Lines()
-                var request: Data?
-                var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-                while true {
-                    var error: Int32 = 0
-                    let count = rr_read(input, &buffer, buffer.count, &error)
-                    if count == -1 { continue }
-                    if count < 0 { throw RuntimeIssue.io(code: error) }
-                    if count == 0 {
-                        guard !parser.hasPartial, let request else { throw RuntimeIssue.truncatedOutput }
-                        state = .requested
-                        return request
-                    }
-                    try parser.append(Data(buffer.prefix(Int(count)))) { line in
-                        guard request == nil else { throw RuntimeIssue.unexpectedFrame }
-                        let frame = try Frame.decode(line)
-                        guard frame.type == "request" else { throw RuntimeIssue.unexpectedFrame }
-                        request = try frame.bytes()
-                    }
+        try transition(from: [.announced], to: .requested) {
+            var parser = Lines()
+            var request: Data?
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while true {
+                var error: Int32 = 0
+                let count = rr_read(input, &buffer, buffer.count, &error)
+                if count == -1 { continue }
+                if count < 0 { throw RuntimeIssue.io(code: error) }
+                if count == 0 {
+                    guard !parser.hasPartial, let request else { throw RuntimeIssue.truncatedOutput }
+                    return request
                 }
-            } catch {
-                state = .broken
-                throw error
+                try parser.append(Data(buffer.prefix(count))) { line in
+                    guard request == nil, case .request(let payload) = try Frame.decode(line) else {
+                        throw RuntimeIssue.unexpectedFrame
+                    }
+                    request = try Frame.bytes(payload)
+                }
             }
         }
     }
@@ -54,26 +47,31 @@ public final class WorkerChannel: @unchecked Sendable {
     /// Call synchronously immediately before the first actual save. On error, DO NOT save.
     /// Idempotent for subsequent Core callbacks in this same one-shot operation.
     public func mutationStarted() throws {
-        try lock.withLock {
-            guard state == .requested || state == .mutating else { throw RuntimeIssue.unexpectedFrame }
-            if state == .mutating { return }
-            do {
-                try write(Frame(type: "mutationStarted"))
-                state = .mutating
-            } catch { state = .broken; throw error }
+        try transition(from: [.requested, .mutating], to: .mutating) {
+            if state == .requested { try write(.mutationStarted) }
         }
     }
 
     /// Opaque result may encode Core success, failure, or partial/unknown evidence.
     /// A throwing oversized-result/write failure after mutation must not be reported as no-write.
     public func finish(result: Data) throws {
+        try transition(from: [.requested, .mutating], to: .finished) {
+            guard result.count <= RuntimeLimits.payloadBytes else { throw RuntimeIssue.oversizedPayload }
+            try write(.result(result.base64EncodedString()))
+        }
+    }
+
+    private func transition<T>(from allowed: [State], to next: State, _ action: () throws -> T) throws -> T {
         try lock.withLock {
-            guard state == .requested || state == .mutating else { throw RuntimeIssue.unexpectedFrame }
+            guard allowed.contains(state) else { throw RuntimeIssue.unexpectedFrame }
             do {
-                guard result.count <= RuntimeLimits.payloadBytes else { throw RuntimeIssue.oversizedPayload }
-                try write(Frame(type: "result", payload: result.base64EncodedString()))
-                state = .finished
-            } catch { state = .broken; throw error }
+                let result = try action()
+                state = next
+                return result
+            } catch {
+                state = .broken
+                throw error
+            }
         }
     }
 

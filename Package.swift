@@ -11,12 +11,11 @@ let package = Package(
         .target(name: "ReminderRuntime", dependencies: ["RuntimeShim"]),
         .target(name: "ReminderKitShim", publicHeadersPath: "include"),
         .target(name: "ReminderNative", dependencies: ["ReminderCore", "ReminderKitShim"]),
-        .target(name: "ReminderFacade", dependencies: ["ReminderCore", "ReminderRuntime"]),
-        .executableTarget(name: "ReminderCLI", dependencies: ["ReminderFacade", "ReminderNative"]),
+        .executableTarget(name: "ReminderCLI", dependencies: ["ReminderCore", "ReminderRuntime", "ReminderNative"]),
         .testTarget(name: "ReminderCoreTests", dependencies: ["ReminderCore"]),
         .testTarget(name: "ReminderRuntimeTests", dependencies: ["ReminderRuntime"]),
         .testTarget(name: "ReminderNativeTests", dependencies: ["ReminderNative", "ReminderCore"]),
-        .testTarget(name: "ReminderCLITests", dependencies: ["ReminderCLI", "ReminderFacade", "ReminderCore", "ReminderRuntime"])
+        .testTarget(name: "ReminderCLITests", dependencies: ["ReminderCLI", "ReminderCore", "ReminderRuntime"])
 
     ]
 )

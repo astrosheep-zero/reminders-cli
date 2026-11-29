@@ -14,9 +14,14 @@ public struct CalendarDate: Codable, Sendable, Equatable, Comparable {
     public var month: Int
     public var day: Int
     public init(_ year: Int, _ month: Int, _ day: Int) { self.year = year; self.month = month; self.day = day }
-    public static func < (lhs: Self, rhs: Self) -> Bool {
-        [lhs.year, lhs.month, lhs.day].lexicographicallyPrecedes([rhs.year, rhs.month, rhs.day])
+    public static func < (lhs: Self, rhs: Self) -> Bool { (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day) }
+    public var iso8601: String { String(format: "%04d-%02d-%02d", year, month, day) }
+    public init(iso8601 text: String) throws {
+        guard case .date(let day) = try ReminderDate(iso8601: text) else { throw Failure(.invalidInput, "Expected YYYY-MM-DD: \(text)") }
+        self = day
     }
+    public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
+    public func encode(to encoder: Encoder) throws { try ReminderDate.date(self).encode(to: encoder) }
 }
 public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     case date(CalendarDate)
@@ -33,7 +38,42 @@ public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
         }
     }
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.sortKey < rhs.sortKey }
+    public var iso8601: String {
+        guard case .localDateTime(let day, let h, let m, let s) = self else { return day.iso8601 }
+        return day.iso8601 + String(format: "T%02d:%02d:%02d", h, m, s)
+    }
+    public init(iso8601 text: String) throws {
+        guard let match = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?/) else {
+            throw Failure(.invalidInput, "Expected civil ISO date or date-time without a timezone: \(text)")
+        }
+        let (_, y, m, d, hour, minute, second) = match.output
+        let day = CalendarDate(Int(y)!, Int(m)!, Int(d)!)
+        if let hour, let minute {
+            self = .localDateTime(day, hour: Int(hour)!, minute: Int(minute)!, second: second.flatMap { Int($0) } ?? 0)
+        } else { self = .date(day) }
+        try Validation.date(self)
+    }
+    public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(iso8601)
+    }
 }
+
+private enum TagKey: String, CodingKey {
+    case kind, value, from, before, past, future, unit, match, key, payload, title, latitude, longitude, radius, address, when
+}
+
+private extension KeyedEncodingContainer where Key == TagKey {
+    mutating func tagged(_ kind: String, fields: (TagKey, (any Encodable)?)...) throws {
+        try encode(kind, forKey: .kind)
+        for (key, value) in fields {
+            if let value { try encode(value, forKey: key) }
+        }
+    }
+    mutating func tagged(_ kind: String, _ value: any Encodable) throws { try tagged(kind, fields: (.value, value)) }
+}
+
 public enum Priority: String, Codable, Sendable, CaseIterable { case none, low, medium, high }
 public enum Frequency: String, Codable, Sendable { case hourly, daily, weekly, monthly, yearly }
 public enum Weekday: Int, Codable, Sendable { case sunday = 1, monday, tuesday, wednesday, thursday, friday, saturday }
@@ -43,7 +83,24 @@ public struct RecurrenceDay: Codable, Sendable, Equatable {
     public var ordinal: Int?
     public init(_ day: Weekday, ordinal: Int? = nil) { self.day = day; self.ordinal = ordinal }
 }
-public enum RecurrenceEnd: Codable, Sendable, Equatable { case count(Int), until(CalendarDate) }
+public enum RecurrenceEnd: Codable, Sendable, Equatable {
+    case count(Int), until(CalendarDate)
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "count": self = try .count(c.decode(Int.self, forKey: .value))
+        case "until": self = try .until(c.decode(CalendarDate.self, forKey: .value))
+        default: throw Failure(.invalidInput, "Unknown recurrence end")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .count(let n): try c.tagged("count", n)
+        case .until(let day): try c.tagged("until", day)
+        }
+    }
+}
 public struct Recurrence: Codable, Sendable, Equatable {
     public var frequency: Frequency
     public var interval: Int
@@ -67,6 +124,28 @@ public enum LocationTrigger: String, Codable, Sendable { case arriving, leaving 
 public enum LocationAlert: Codable, Sendable, Equatable {
     case place(title: String, latitude: Double, longitude: Double, radius: Double, address: String?, when: LocationTrigger)
     case gettingInCar, gettingOutOfCar
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "gettingInCar": self = .gettingInCar
+        case "gettingOutOfCar": self = .gettingOutOfCar
+        case "place":
+            self = try .place(title: c.decode(String.self, forKey: .title), latitude: c.decode(Double.self, forKey: .latitude),
+                longitude: c.decode(Double.self, forKey: .longitude), radius: c.decode(Double.self, forKey: .radius),
+                address: c.decodeIfPresent(String.self, forKey: .address), when: c.decode(LocationTrigger.self, forKey: .when))
+        default: throw Failure(.invalidInput, "Unknown location alert")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .gettingInCar: try c.tagged("gettingInCar")
+        case .gettingOutOfCar: try c.tagged("gettingOutOfCar")
+        case .place(let title, let latitude, let longitude, let radius, let address, let when):
+            try c.tagged("place", fields: (.title, title), (.latitude, latitude), (.longitude, longitude),
+                         (.radius, radius), (.address, address), (.when, when))
+        }
+    }
 }
 public struct ContactAlert: Codable, Sendable, Equatable {
     public var phones: [String]
@@ -91,8 +170,23 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
         self.id = id; self.fileName = fileName; self.contentType = contentType; self.byteCount = byteCount
     }
 }
-public enum Position: Codable, Sendable, Equatable { case before(String), after(String)
+public enum Position: Codable, Sendable, Equatable {
+    case before(String), after(String)
     public var neighborID: String { switch self { case .before(let id), .after(let id): id } }
+    public var isAfter: Bool { if case .after = self { true } else { false } }
+    func relative(to id: String) -> Position { isAfter ? .after(id) : .before(id) }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self), id = try c.decode(String.self, forKey: .value)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "before": self = .before(id)
+        case "after": self = .after(id)
+        default: throw Failure(.invalidInput, "Unknown position")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        try c.tagged(isAfter ? "after" : "before", neighborID)
+    }
 }
 
 /// All editable visible state is held here and participates in version hashing.
@@ -140,6 +234,23 @@ public struct Reminder: Codable, Sendable, Equatable {
         self.id = id; self.fields = fields; self.images = images; self.childIDs = childIDs
         self.creationDate = creationDate; self.lastModifiedDate = lastModifiedDate; self.completionDate = completionDate
     }
+    public static let includeVersion = CodingUserInfoKey(rawValue: "includeReminderVersion")!
+    private enum VersionKey: String, CodingKey { case version }
+    private enum CodingKeys: String, CodingKey { case id, fields, images, childIDs, creationDate, lastModifiedDate, completionDate }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(fields, forKey: .fields)
+        try c.encode(images, forKey: .images)
+        try c.encode(childIDs, forKey: .childIDs)
+        try c.encodeIfPresent(creationDate, forKey: .creationDate)
+        try c.encodeIfPresent(lastModifiedDate, forKey: .lastModifiedDate)
+        try c.encodeIfPresent(completionDate, forKey: .completionDate)
+        if encoder.userInfo[Self.includeVersion] as? Bool == true {
+            var receipt = encoder.container(keyedBy: VersionKey.self)
+            try receipt.encode(version(), forKey: .version)
+        }
+    }
     /// SHA-256 of sorted-key JSON. Set-like collections are canonicalized; semantic order is preserved.
     public func version() throws -> String {
         var canonical = self
@@ -155,12 +266,7 @@ public struct Reminder: Codable, Sendable, Equatable {
             ($0.day.rawValue, $0.ordinal ?? 0) < ($1.day.rawValue, $1.ordinal ?? 0)
         }
         canonical.fields.earlyAlerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
-        if let position = fields.position {
-            switch position {
-            case .before(let id): canonical.fields.position = .before(id.lowercased())
-            case .after(let id): canonical.fields.position = .after(id.lowercased())
-            }
-        }
+        canonical.fields.position = fields.position.map { $0.relative(to: $0.neighborID.lowercased()) }
         canonical.images = images.map { image in var copy = image; copy.id = image.id.lowercased(); return copy }
             .sorted { ($0.id, $0.fileName, $0.contentType, $0.byteCount) < ($1.id, $1.fileName, $1.contentType, $1.byteCount) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -349,6 +455,27 @@ public enum DateFilter: Codable, Sendable, Equatable {
     case none, any
     case range(from: CalendarDate?, before: CalendarDate?)
     case relative(past: Int, future: Int, unit: AlertUnit)
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "none": self = .none
+        case "any": self = .any
+        case "range":
+            self = try .range(from: c.decodeIfPresent(CalendarDate.self, forKey: .from), before: c.decodeIfPresent(CalendarDate.self, forKey: .before))
+        case "relative":
+            self = try .relative(past: c.decode(Int.self, forKey: .past), future: c.decode(Int.self, forKey: .future), unit: c.decode(AlertUnit.self, forKey: .unit))
+        default: throw Failure(.invalidInput, "Unknown date filter")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .none: try c.tagged("none")
+        case .any: try c.tagged("any")
+        case .range(let from, let before): try c.tagged("range", fields: (.from, from), (.before, before))
+        case .relative(let past, let future, let unit): try c.tagged("relative", fields: (.past, past), (.future, future), (.unit, unit))
+        }
+    }
 }
 public enum LocationFilter: String, Codable, Sendable { case none, gettingInCar, gettingOutOfCar }
 public enum SmartFilter: Codable, Sendable, Equatable {
@@ -360,6 +487,32 @@ public enum SmartFilter: Codable, Sendable, Equatable {
     case location(LocationFilter)
     /// Read preservation only; the backend must not reinterpret unknown native payloads.
     case unknown(key: String, payload: Data)
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        func read<T: Decodable>(_ type: T.Type) throws -> T { try c.decode(type, forKey: .value) }
+        switch try c.decode(String.self, forKey: .kind) {
+        case "tags": self = try .tags(read([String].self), match: c.decode(MatchMode.self, forKey: .match))
+        case "date": self = try .date(read(DateFilter.self))
+        case "priorities": self = try .priorities(read([Priority].self))
+        case "flagged": self = try .flagged(read(Bool.self))
+        case "lists": self = try .lists(read([String].self))
+        case "location": self = try .location(read(LocationFilter.self))
+        case "unknown": self = try .unknown(key: c.decode(String.self, forKey: .key), payload: c.decode(Data.self, forKey: .payload))
+        default: throw Failure(.invalidInput, "Unknown smart filter")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .tags(let tags, let match): try c.tagged("tags", fields: (.value, tags), (.match, match))
+        case .date(let filter): try c.tagged("date", filter)
+        case .priorities(let priorities): try c.tagged("priorities", priorities)
+        case .flagged(let flag): try c.tagged("flagged", flag)
+        case .lists(let lists): try c.tagged("lists", lists)
+        case .location(let location): try c.tagged("location", location)
+        case .unknown(let key, let payload): try c.tagged("unknown", fields: (.key, key), (.payload, payload))
+        }
+    }
 }
 public struct SmartListDraft: Codable, Sendable, Equatable {
     public var name: String

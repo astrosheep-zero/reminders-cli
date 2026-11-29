@@ -2,7 +2,6 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
 #include <signal.h>
@@ -41,12 +40,7 @@ static int make_pipe(int fds[2]) {
     // Keep internal descriptors away from stdio even if the caller closed stdio.
     for (int i = 0; i < 2; i++) {
         int moved = fcntl(fds[i], F_DUPFD_CLOEXEC, 3);
-        if (moved < 0) {
-            int error = errno;
-            close(fds[0]); close(fds[1]);
-            fds[0] = fds[1] = -1;
-            return error;
-        }
+        if (moved < 0) return errno; // The caller still owns both ends.
         close(fds[i]);
         fds[i] = moved;
     }
@@ -62,17 +56,11 @@ int rr_spawn(const char *path, char *const argv[], char *const environment[],
     int error = posix_spawnattr_init(&attributes);
     if (error) return error;
     error = disclaim(&attributes, 1);
-    if (error) {
-        *disclaim_refused = 1;
-        posix_spawnattr_destroy(&attributes);
-        return error;
-    }
+    *disclaim_refused = error != 0;
     int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
-    posix_spawn_file_actions_t actions;
-    int actions_ready = 0;
     short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP |
                   POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
-    error = posix_spawnattr_setflags(&attributes, flags);
+    if (!error) error = posix_spawnattr_setflags(&attributes, flags);
     if (!error) error = posix_spawnattr_setpgroup(&attributes, 0);
     // CLI signal forwarding may ignore SIGTERM/SIGINT. Don't inherit that into workers.
     sigset_t defaults, mask;
@@ -82,13 +70,12 @@ int rr_spawn(const char *path, char *const argv[], char *const environment[],
     if (!error) error = posix_spawnattr_setsigdefault(&attributes, &defaults);
     if (!error) error = posix_spawnattr_setsigmask(&attributes, &mask);
     for (int i = 0; i < 3 && !error; i++) error = make_pipe(pipes[i]);
-    if (!error) {
-        error = posix_spawn_file_actions_init(&actions);
-        actions_ready = !error;
-    }
-    if (!error) error = posix_spawn_file_actions_adddup2(&actions, pipes[0][0], STDIN_FILENO);
-    if (!error) error = posix_spawn_file_actions_adddup2(&actions, pipes[1][1], STDOUT_FILENO);
-    if (!error) error = posix_spawn_file_actions_adddup2(&actions, pipes[2][1], STDERR_FILENO);
+    posix_spawn_file_actions_t actions;
+    if (!error) error = posix_spawn_file_actions_init(&actions);
+    int actions_ready = !error;
+    int child_ends[] = {pipes[0][0], pipes[1][1], pipes[2][1]};
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO && !error; fd++)
+        error = posix_spawn_file_actions_adddup2(&actions, child_ends[fd], fd);
     // Only parent ends are nonblocking; the worker sees normal blocking stdio.
     int parent_ends[] = {pipes[0][1], pipes[1][0], pipes[2][0]};
     for (int i = 0; i < 3 && !error; i++) {
@@ -99,15 +86,12 @@ int rr_spawn(const char *path, char *const argv[], char *const environment[],
     if (!error) error = posix_spawn(&pid, path, &actions, &attributes, argv, environment);
     if (actions_ready) posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attributes);
-    if (error) {
-        for (int i = 0; i < 3; i++) {
-            rr_close(pipes[i][0]); rr_close(pipes[i][1]);
-        }
-        return error;
+    for (int i = 0; i < 3; i++) {
+        rr_close(child_ends[i]);
+        if (error) rr_close(parent_ends[i]);
     }
-    rr_close(pipes[0][0]); rr_close(pipes[1][1]); rr_close(pipes[2][1]);
-    *child = (rr_child){pid, parent_ends[0], parent_ends[1], parent_ends[2]};
-    return 0;
+    if (!error) *child = (rr_child){pid, parent_ends[0], parent_ends[1], parent_ends[2]};
+    return error;
 }
 
 int rr_poll(int input, int output, int diagnostic, int milliseconds, int *ready) {

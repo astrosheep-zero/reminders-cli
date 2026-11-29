@@ -32,12 +32,12 @@ public final class Operations: @unchecked Sendable {
             return ExecutionResult(status: failure.code == .outcomeUnknown ? .unknown : .failed, error: failure)
         }
     }
-    private func mutate(_ body: () throws -> MutationResult) throws -> OperationResult {
+    private func mutate(_ body: () throws -> MutationResult) throws -> MutationResult {
         try onMutation()
         started = true
         let result = try body()
         evidence = result
-        return .mutation(result)
+        return result
     }
     private func io<T>(_ body: () throws -> T) throws -> T {
         do { return try body() }
@@ -73,19 +73,19 @@ public final class Operations: @unchecked Sendable {
             try relationships(draft.fields, current: nil)
             // Recheck support with normalized values too (resolved list/account can affect capabilities).
             try backend.checkSupport(for: .create(draft))
-            return try mutate { try backend.createReminder(draft) }
+            return .mutation(try mutate { try backend.createReminder(draft) })
         case .update(let reference, let version, let patch):
             let current = try reminder(reference)
             try check(current, version)
             var fields = try patch.applying(to: current.fields)
             try resolveFields(&fields, catalog: backend.catalog([.lists]))
             try Validation.fields(fields, images: patch.addImages)
-            guard patch.removeImageIDs.allSatisfy({ id in current.images.contains { same($0.id, id) } }) else {
-                throw Failure(.notFound, "Image to remove not found")
+            var resolved = patch
+            resolved.removeImageIDs = try patch.removeImageIDs.map { id in
+                guard let image = current.images.first(where: { same($0.id, id) }) else { throw Failure(.notFound, "Image to remove not found") }
+                return image.id
             }
             try relationships(fields, current: current)
-            var resolved = patch
-            resolved.removeImageIDs = patch.removeImageIDs.map { id in current.images.first { same($0.id, id) }!.id }
             if case .set = patch.listID { resolved.listID = .set(fields.listID) }
             if case .set = patch.parentID, let id = fields.parentID { resolved.parentID = .set(id) }
             if case .set = patch.sectionID, let id = fields.sectionID { resolved.sectionID = .set(id) }
@@ -94,7 +94,7 @@ public final class Operations: @unchecked Sendable {
             try backend.checkSupport(for: .update(id: current.id, version: version, patch: resolved))
             // Still an optimistic read/check/save, not atomic compare-and-swap.
             try recheck(current)
-            return try mutate { try backend.updateReminder(id: current.id, patch: resolved) }
+            return .mutation(try mutate { try backend.updateReminder(id: current.id, patch: resolved) })
         case .complete(let reference, let version, let completed):
             var patch = ReminderPatch(); patch.completed = .set(completed)
             return try run(.update(id: reference, version: version, patch: patch))
@@ -102,20 +102,20 @@ public final class Operations: @unchecked Sendable {
             let root = try reminder(reference); try check(root, version)
             try backend.checkSupport(for: .delete(id: root.id, version: version))
             let records = try deletionTree(root)
-            return try deleting(records) { try backend.deleteReminders(ids: records.map(\.id)) }
+            return .mutation(try deleting(records) { try backend.deleteReminders(ids: records.map(\.id)) })
         case .deleted: return try deleted()
-        case .restore(let reference, let target): return try restore(reference, target: target)
-        case .list(let action): return try list(action)
-        case .group(let action): return try group(action)
-        case .section(let action): return try section(action)
-        case .tag(let action): return try mutate { try backend.tag(action) }
-        case .smartList(let action): return try smartList(action)
-        case .template(let action): return try template(action)
+        case .restore(let reference, let target): return .mutation(try restore(reference, target: target))
+        case .list(let action): return .mutation(try list(action))
+        case .group(let action): return .mutation(try group(action))
+        case .section(let action): return .mutation(try section(action))
+        case .tag(let action): return .mutation(try mutate { try backend.tag(action) })
+        case .smartList(let action): return .mutation(try smartList(action))
+        case .template(let action): return .mutation(try template(action))
         }
     }
-    private func same(_ lhs: String, _ rhs: String) -> Bool { lhs.caseInsensitiveCompare(rhs) == .orderedSame }
     private func same(_ lhs: String?, _ rhs: String?) -> Bool {
-        switch (lhs, rhs) { case (nil, nil): true; case (.some(let lhs), .some(let rhs)): same(lhs, rhs); default: false }
+        guard let lhs, let rhs else { return lhs == rhs }
+        return lhs.caseInsensitiveCompare(rhs) == .orderedSame
     }
     private func resolve(_ input: String, _ candidates: [(String, String)]) throws -> String {
         let ids = candidates.filter { same($0.0, input) }
@@ -139,8 +139,8 @@ public final class Operations: @unchecked Sendable {
         guard let item = try backend.reminder(id: id) else { throw Failure(.notFound, "Reminder not found: \(id)") }
         return item
     }
-    private func check(_ item: Reminder, _ version: String) throws {
-        guard try item.version() == version else { throw Failure(.conflict, "Reminder changed: \(item.id)") }
+    private func check(_ item: Reminder, _ version: String?) throws {
+        if let version, try item.version() != version { throw Failure(.conflict, "Reminder changed: \(item.id)") }
     }
     private func recheck(_ item: Reminder) throws { try check(byID(item.id), item.version()) }
     private func resolveFields(_ fields: inout ReminderFields, catalog: Catalog) throws {
@@ -149,7 +149,7 @@ public final class Operations: @unchecked Sendable {
         if let section = fields.sectionID {
             fields.sectionID = try resolve(section, backend.catalog([.sections], listID: list.id).sections.map { ($0.id, $0.name) })
         }
-        if let position = fields.position { fields.position = replacing(position, with: try byID(position.neighborID).id) }
+        if let position = fields.position { fields.position = try position.relative(to: reminder(position.neighborID).id) }
         if let member = fields.assigneeID {
             let candidates = member == "me" ? list.members.filter(\.isCurrentUser) : list.members
             fields.assigneeID = try resolve(member == "me" && candidates.count == 1 ? candidates[0].id : member,
@@ -193,7 +193,7 @@ public final class Operations: @unchecked Sendable {
         guard Set(records.map { $0.id.lowercased() }).count == records.count else { throw Failure(.conflict, "Duplicate deletion IDs") }
         return records
     }
-    private func deleting(_ records: [Reminder], additionalReceiptIDs: [String]? = nil, body: () throws -> MutationResult) throws -> OperationResult {
+    private func deleting(_ records: [Reminder], additionalReceiptIDs: [String]? = nil, body: () throws -> MutationResult) throws -> MutationResult {
         let now = Date()
         let recordIDs = Set(records.map { $0.id.lowercased() })
         try io { try journal.transaction { entries in
@@ -206,9 +206,9 @@ public final class Operations: @unchecked Sendable {
         // The journal is intentionally retained even if this last optimistic check fails.
         for item in records { try recheck(item) }
         let result = try mutate(body)
-        if let additionalReceiptIDs, case .mutation(let receipt) = result {
+        if let additionalReceiptIDs {
             let allowed = recordIDs.union(additionalReceiptIDs.map { $0.lowercased() })
-            guard receipt.affectedIDs.allSatisfy({ allowed.contains($0.lowercased()) }) else {
+            guard result.affectedIDs.allSatisfy({ allowed.contains($0.lowercased()) }) else {
                 throw Failure(.conflict, "List deletion receipt includes reminders outside the journaled snapshot")
             }
         }
@@ -247,7 +247,7 @@ public final class Operations: @unchecked Sendable {
         } }
         return .deleted(DeletedResult(entries: entries))
     }
-    private func restore(_ reference: String, target: String?) throws -> OperationResult {
+    private func restore(_ reference: String, target: String?) throws -> MutationResult {
         let entries = try io { try journal.read() }
         let candidates = entries.filter { same($0.id, reference) || $0.title == reference }
         let savedID = candidates.isEmpty ? nil : try resolve(reference, candidates.map { ($0.id, $0.title) })
@@ -262,9 +262,8 @@ public final class Operations: @unchecked Sendable {
         try validateParent(id: id, parentID: entry?.parentID, listID: listID,
                            hasChildren: expected.contains { !same($0, id) })
         try backend.checkSupport(for: .restore(id: id, list: listID))
-        let result = try mutate { try backend.restoreReminder(id: id, listID: listID,
+        var mutation = try mutate { try backend.restoreReminder(id: id, listID: listID,
             knownChildIDs: expected.filter { !same($0, id) }, parentID: entry?.parentID) }
-        guard case .mutation(var mutation) = result else { return result }
         let ids = Array(Set([id] + expected + mutation.affectedIDs)).sorted()
         mutation.affectedIDs = ids; evidence = mutation
         let idKeys = Set(ids.map { $0.lowercased() })
@@ -318,9 +317,9 @@ public final class Operations: @unchecked Sendable {
                 restoredTreeKeys.contains(candidate.id.lowercased()) && savedByID[candidate.id.lowercased()]?.contains(candidate) == true
             }
         } }
-        return .mutation(mutation)
+        return mutation
     }
-    private func list(_ input: ListAction) throws -> OperationResult {
+    private func list(_ input: ListAction) throws -> MutationResult {
         let catalog = try backend.catalog([.lists])
         func fields(_ original: ListFields, currentID: String? = nil) throws -> ListFields {
             var f = original; try Validation.list(f)
@@ -328,7 +327,7 @@ public final class Operations: @unchecked Sendable {
             if let position = f.position {
                 let neighbor = try resolveList(position.neighborID, catalog)
                 guard neighbor.id != currentID, neighbor.fields.groupID == f.groupID else { throw Failure(.invalidInput, "Invalid list order neighbor") }
-                f.position = replacing(position, with: neighbor.id)
+                f.position = position.relative(to: neighbor.id)
             }
             return f
         }
@@ -351,12 +350,12 @@ public final class Operations: @unchecked Sendable {
                 }
             }
             if isDelete { return try deleting(selected, additionalReceiptIDs: [id]) { try backend.deleteList(id: id) } }
-            guard !selected.isEmpty else { return .mutation(MutationResult(affectedIDs: [])) }
+            guard !selected.isEmpty else { return MutationResult(affectedIDs: []) }
             // Delete the exact journaled snapshot, not a second native selection that could grow.
             return try deleting(selected) { try backend.deleteReminders(ids: selected.map(\.id)) }
         }
     }
-    private func group(_ input: GroupAction) throws -> OperationResult {
+    private func group(_ input: GroupAction) throws -> MutationResult {
         let catalog = try backend.catalog([.groups, .lists]); let action: GroupAction
         switch input {
         case .create: action = input
@@ -370,27 +369,33 @@ public final class Operations: @unchecked Sendable {
         }
         return try mutate { try backend.group(action) }
     }
-    private func section(_ input: SectionAction) throws -> OperationResult {
+    private func section(_ input: SectionAction) throws -> MutationResult {
         let list: String
-        switch input { case .create(let value, _), .update(let value, _, _), .delete(let value, _, _): list = value }
-        let id = try resolveList(list, backend.catalog([.lists])).id, action: SectionAction
-        let sections = if case .create = input { [Section]() } else { try backend.catalog([.sections], listID: id).sections }
-        func sectionID(_ reference: String) throws -> String { try resolve(reference, sections.map { ($0.id, $0.name) }) }
         switch input {
-        case .create(_, let name): action = .create(list: id, name: name)
+        case .create(let value, _, _), .update(let value, _, _), .delete(let value, _, _): list = value
+        }
+        let id = try resolveList(list, backend.catalog([.lists])).id
+        let candidates = if case .create(_, _, nil) = input { [(String, String)]() }
+            else { try backend.catalog([.sections], listID: id).sections.filter { same($0.listID, id) }.map { ($0.id, $0.name) } }
+        func sectionID(_ reference: String) throws -> String { try resolve(reference, candidates) }
+        func ordered(_ position: Position, excluding section: String? = nil) throws -> Position {
+            let neighbor = try sectionID(position.neighborID)
+            guard !same(section, neighbor) else { throw Failure(.invalidInput, "Cannot order section against itself") }
+            return position.relative(to: neighbor)
+        }
+        let action: SectionAction
+        switch input {
+        case .create(_, let name, let position):
+            action = .create(list: id, name: name, position: try position.map { try ordered($0) })
         case .update(_, let section, var patch):
             let section = try sectionID(section)
-            if let position = patch.position {
-                let neighbor = try sectionID(position.neighborID)
-                guard section != neighbor else { throw Failure(.invalidInput, "Cannot order section against itself") }
-                patch.position = replacing(position, with: neighbor)
-            }
+            patch.position = try patch.position.map { try ordered($0, excluding: section) }
             action = .update(list: id, section: section, patch: patch)
         case .delete(_, let section, _): action = .delete(list: id, section: try sectionID(section), confirmed: true)
         }
         return try mutate { try backend.section(action) }
     }
-    private func smartList(_ input: SmartListAction) throws -> OperationResult {
+    private func smartList(_ input: SmartListAction) throws -> MutationResult {
         let scopes: Set<CatalogScope>
         switch input { case .create: scopes = [.lists]; case .update: scopes = [.lists, .smartLists]; case .delete: scopes = [.smartLists] }
         let catalog = try backend.catalog(scopes); let action: SmartListAction
@@ -418,7 +423,7 @@ public final class Operations: @unchecked Sendable {
         try backend.checkSupport(for: .smartList(action))
         return try mutate { try backend.smartList(action) }
     }
-    private func template(_ input: TemplateAction) throws -> OperationResult {
+    private func template(_ input: TemplateAction) throws -> MutationResult {
         let scopes: Set<CatalogScope> = if case .create = input { [.lists] } else { [.templates] }
         let catalog = try backend.catalog(scopes); let action: TemplateAction
         switch input {
@@ -427,9 +432,6 @@ public final class Operations: @unchecked Sendable {
         case .delete(let template, _): action = .delete(try resolve(template, catalog.templates.map { ($0.id, $0.name) }), confirmed: true)
         }
         return try mutate { try backend.template(action) }
-    }
-    private func replacing(_ position: Position, with id: String) -> Position {
-        switch position { case .before: .before(id); case .after: .after(id) }
     }
     private func validateInput(_ command: Command) throws {
         func confirmed(_ yes: Bool) throws { guard yes else { throw Failure(.invalidInput, "Explicit confirmation required") } }
@@ -441,7 +443,7 @@ public final class Operations: @unchecked Sendable {
         case .create(let draft):
             try Validation.fields(draft.fields, images: draft.images, listRequired: false)
         case .update(_, let version, _), .complete(_, let version, _), .delete(_, let version):
-            guard !version.isEmpty else { throw Failure(.invalidInput, "Version is required") }
+            guard version != "" else { throw Failure(.invalidInput, "Expected version must not be empty") }
         case .list(let action):
             switch action {
             case .create(let f): try Validation.list(f)
@@ -452,7 +454,10 @@ public final class Operations: @unchecked Sendable {
             switch action { case .create(let name), .rename(_, let name): try Validation.name(name)
             case .delete(_, let yes): try confirmed(yes) }
         case .section(let action):
-            switch action { case .create(_, let name): try Validation.name(name)
+            switch action {
+            case .create(_, let name, let position):
+                try Validation.name(name)
+                if let position { try Validation.name(position.neighborID) }
             case .update(_, _, let patch): try patch.validate()
             case .delete(_, _, let yes): try confirmed(yes) }
         case .tag(let action):

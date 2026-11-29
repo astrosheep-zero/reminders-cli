@@ -1,75 +1,51 @@
 # Architecture
 
-`reminder` is one executable with three modes: the CLI frontend, the long-lived MCP stdio frontend, and an internal one-shot `--worker` backend. Both public frontends use the same facade registry, schemas, typed dispatch and output mapping. MCP never shells out to CLI commands.
+`reminder` is a macOS CLI with no external package dependencies. The same executable runs as the public frontend or as an internal one-shot `--worker`. Parsing, typed dispatch, worker composition, and output presentation live together in `ReminderCLI`.
 
 ```text
-ReminderCLI   ReminderMCP        public frontends
-      \          /
-       ReminderFacade            registry, schemas, validation, dispatch, output
-             |
-       ReminderRuntime           bounded opaque-byte transport
-             |
-        RuntimeShim              responsibility and sandbox SPI
-             |
-       ReminderCore              typed values, operations, validation, journal
-             |
-       ReminderNative            ReminderKit translation
-             |
-      ReminderKitShim            Objective-C private-API boundary
+ReminderCLI frontend ── ReminderRuntime / RuntimeShim ── same executable, --worker
+                                                                │
+                                                        WorkerComposition
+                                                                │
+                                                          ReminderCore
+                                                                │
+                                                          ReminderNative
+                                                                │
+                                                          ReminderKitShim
 ```
 
-## Frontends and facade
+## CLI and worker
 
-`ReminderCLI` owns argument parsing, image-file input, human text and help rendering. `ReminderMCP` uses the official `modelcontextprotocol/swift-sdk` and exposes the same operations as tools. `reminder --version [--json]` and both help tiers are answered locally without spawning a worker.
+The [CLI](docs/cli.md) parses flat flags and batch objects into typed Core commands. It reads and bounds attachment inputs, writes `image --out` atomically, and renders human text or one JSON envelope. Help and version are answered locally without spawning a worker. Only the worker constructs the Native backend.
 
-`FacadeOperations.definitions` is the single registry for operation names, positional arguments, CLI option adaptation, summaries, input schemas and typed dispatch. `inputSchema` is generated from that registry, which is also used to validate and convert invocation arguments. A subcommand `--help [--json]` therefore reports the exact schema the command accepts. Unknown operations, unknown or nested fields, wrong primitive types, nulls, missing arguments and false required confirmations refuse before any worker dispatch.
-
-`WorkerComposition` is the worker-side boundary; it composes typed Core operations with the injected backend. Production injects Native only inside the internal worker branch. Core has no dependency on the SDK, and Runtime has no dependency on Core.
+One transport request carries an ordered command array, or a setup/doctor request. The worker shares one backend and one `Operations` instance across the array. Multi-target operations and batches run sequentially, stop on the first failed or unknown item, and never roll back or retry previous saves. A per-item mutation flag distinguishes a later pre-save failure from uncertainty after that item crossed the mutation boundary. Committed receipts survive a partial stop.
 
 ## Runtime isolation
 
-The frontend encodes one typed request and starts the same resolved executable as a worker with `responsibility_spawnattrs_setdisclaim`. Each worker handles exactly one request, replies once and exits. It runs with closed unrelated descriptors, a new process group, reset signal dispositions and an environment stripped of `DYLD_*`. If the disclaim SPI is missing or fails, the spawn is refused; there is no caller-permission fallback.
+The frontend starts the same resolved executable with `responsibility_spawnattrs_setdisclaim`. The child handles one request, replies once, and exits. It has a new process group, reset signal dispositions, closed unrelated descriptors, and an environment stripped of `DYLD_*`. Missing or failed disclaim refuses to spawn; there is no caller-permission fallback.
 
-Transport is newline-delimited JSON over stdin/stdout: a build-ID handshake, an opaque request, an optional `mutationStarted` marker and a final result. Request and result are capped at 16 MiB; diagnostics retain 64 KiB. Handshake, frame ordering, duplicate frames and trailing bytes are validated strictly. Worker diagnostics go to stderr, never stdout.
+The [Runtime](docs/runtime-api.md) transports opaque bytes in newline-delimited JSON: build-ID handshake, request, optional `mutationStarted` marker, final result. Each decoded payload can be up to 24 MiB, enough for a 16 MiB raw image encoded as base64 inside the typed payload. Diagnostics retain up to 64 KiB and go to stderr, not stdout.
 
-Core's synchronous pre-save callback writes `mutationStarted` before entering any mutating backend method. A clean valid final frame is authoritative even if the worker later exits abnormally. A missing, malformed, truncated or contradictory final answer after dispatch is conservatively `outcomeUnknown`; corrupted output may hide a marker, so an unobserved marker is not proof that no save occurred. There is no automatic retry of writes.
+Each operation's synchronous pre-save callback writes the channel's marker before entering the backend; subsequent callbacks are idempotent on the wire. A clean valid final frame remains authoritative after an abnormal worker exit. Missing replies after a marker and corrupt stdout after dispatch are unknown, not definite no-write failures. SIGINT/SIGTERM trigger cancellation, stopping and reaping the worker and draining pending pipe bytes. Cancellation is not rollback.
 
-SIGINT and SIGTERM cancel through a dispatch token, stop and reap the worker, and drain pending pipe bytes. Cancellation is advisory, never rollback: a save that may have reached the store stays unknown.
+## Core and deletion journal
 
-## Core
+[Core](docs/core-api.md) owns typed values, validation, name and ID resolution, sparse changes, and synchronous operations. Its `Codable` values encode civil dates as ISO strings and use tagged objects for associated values such as smart filters and recurrence ends. The CLI reuses these models rather than mirroring them. Read-only timestamps are ISO-8601 UTC in CLI JSON.
 
-Core defines `Codable`, `Sendable` value models, the `Command` enum, `Result`/`Failure` types and the `ReminderBackend` protocol. Operations execute synchronously and serially per instance. Core owns:
+Update, complete, and delete compare an optional user-supplied version token against the first read. All three recheck the read snapshot immediately before mutation, even if no token was supplied. This is optimistic read/check/save, not cross-device compare-and-swap.
 
-- Name and ID resolution, with exact container/member names and case-insensitive UUIDs.
-- Sparse edit semantics: absent versus set versus explicit clear.
-- Civil date and local date-time preservation, recurrence and alert validation.
-- Version tokens: a deterministic hash of canonical visible mutable state, excluding read-only timestamps and image bytes. Comparison is optimistic read/check/save, rechecked immediately before mutation, not an atomic cross-device CAS.
-- Delete, clear-completed and restore coordination.
+Soft deletion persists intent at `~/Library/Application Support/RemindersCLI/deleted.json` under a cross-process lock before native mutation. `deleted` reconciles only the tool's recorded IDs and does not expose system-wide Recently Deleted. Restore uses the saved or explicit destination, verifies records and parent/child relationships by readback, and preserves evidence if confirmation fails. There is no permanent purge.
 
-A failed save is never invented as success. Errors use stable codes rather than localized strings: `invalidInput`, `notFound`, `ambiguous`, `conflict`, `permission`, `sandbox`, `unsupported`, `outcomeUnknown`, `backend`, `io`, `internal`.
+## Native and permissions
 
-## Deletion journal
+[Native](docs/native-api.md) translates Core values into calls through `ReminderKitShim`, which owns private selectors, ABI checks, and Objective-C exception handling. Reads use native by-ID lookup, title-equals lookup, criteria search, and tag selection. Unsupported capabilities fail explicitly. Ordered section creation and sparse section edits share the same ordering helper; the creation or edit and order are submitted in one `REMSaveRequest`.
 
-Soft deletion writes `~/Library/Application Support/RemindersCLI/deleted.json` with a sibling cross-process lock, atomic replacement and restrictive permissions. Intent is persisted before native deletion; a journal failure aborts before the backend is called. Entries carry the original ID, title, list, parent, time and pending/confirmed state.
+Saves use request-owned receipts and report uncertain outcomes with known affected IDs. A recurring completion requires evidence of a newly introduced request-owned completed copy. Restoration can need a separate relationship repair save; local acceptance never proves remote iCloud delivery.
 
-`deleted` reconciles saved IDs against native state outside the journal lock and merges only unchanged entries. It reports `scope:"toolOnly"`, never all-system Recently Deleted. Restore uses the saved destination or an explicit list, restores known children with their root, and verifies every restored record and relationship by readback. Uncertainty preserves evidence instead of deleting it. There is no permanent purge.
+Only explicit `reminder setup` requests full Reminders access. `doctor` never prompts and probes only with prior authorization. Ordinary reads use attachment metadata; only explicit byte reads may require Full Disk Access for `Reminder.app`. The worker receives image bytes, not frontend paths, and retains staged files when native consumption is uncertain.
 
-## Native
+## Packaging and verification
 
-`ReminderKitShim` contains every private class, selector, typed `objc_msgSend` cast, private payload and Objective-C exception boundary. `ReminderNative` translates bridge payloads and Core values; it never exposes framework objects to Core or the frontends. Native reads use direct by-ID lookup, native criteria search, native title-equals resolution and native tag selection. Unsupported native shapes fail explicitly.
+The [build](docs/install.md) produces `dist/Reminder.app` and an adjacent exec wrapper. It does not install the app or modify TCC settings. Automated builds use ad-hoc signing; rebuilds can invalidate consent. An optional local signing identity is supported for separately configured builds.
 
-Saves use one request and one synchronous save per operation. Tracking receipts are limited to change items owned by that save. A recurring completion additionally requires a newly introduced request-owned completed copy. Native validation refusal before save is a definite failure; anything uncertain after the save boundary is `outcomeUnknown` with known affected IDs retained. Local save acceptance is not proof of iCloud delivery.
-
-Image input is supplied as validated bytes; the worker stages private files and cleans them up only after a distinct newly added attachment ID is confirmed. Ordinary reads use image metadata only. Explicit byte reads are classified at the native file boundary as `permission` (exit 3) when macOS denies Full Disk Access to the packaged app, or `notFound` (exit 2) when an iCloud attachment is not present locally.
-
-## Permissions and packaging
-
-Only Reminders full access is requested, and only by the explicit `reminder setup` command. `doctor` and ordinary commands diagnose without prompting. No Full Disk Access, Automation, Accessibility, Contacts or Location access is requested for normal operation.
-
-The build produces a minimal `Reminder.app` containing the executable and an adjacent exec wrapper, not a symlink. `scripts/build-app.sh` signs local output, optionally with a configured signing identity; ad-hoc signing has an unstable identity across rebuilds and may invalidate TCC consent. The script never installs into Applications or PATH, changes keychains or TCC settings, launches the app, or runs setup. `--archive <path.tar.gz>` writes a deterministic release tarball for Homebrew packaging.
-
-The MCP frontend ignores SIGPIPE so a closed client pipe becomes EPIPE, allowing queued calls to drain and active workers to be reaped.
-
-## Verification model
-
-Offline tests use fixtures, the official SDK client/server and injected one-shot subprocesses. They never request permission, open a real Reminders store or modify user data. Private-API compatibility is checked through closed capability metadata before mutation, but metadata cannot prove live account behavior. Live smoke testing is explicit opt-in and restricted to fixtures created by that run.
+Offline tests use fixtures and real one-shot subprocesses without opening a real Reminders store, requesting permission, or modifying user data. They cover ordering and mutation receipts, per-item batch failures, process cleanup, and a 16 MiB image round trip. Native metadata and offline fixtures do not certify live account behavior. Live smoke is separately opt-in and touches only run-owned fixtures.

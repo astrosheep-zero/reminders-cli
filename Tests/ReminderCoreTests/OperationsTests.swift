@@ -239,6 +239,23 @@ struct OperationsTests {
             #expect(try journal.read() == saved)
         }
     }
+    @Test func orderedSectionCreationResolvesOnlyNeighborsInItsOwnList() throws {
+        try fixture { backend, url in
+            backend.data.sections.append(Section(id: "S3", name: "Elsewhere", listID: "L2"))
+            var markers = 0
+            let engine = Operations(backend: backend, journalURL: url) { markers += 1 }
+            let create: (Position?) -> Command = { .section(.create(list: "Inbox", name: "New", position: $0)) }
+            #expect(engine.execute(create(nil)).status == .ok)
+            #expect(backend.sectionLists.isEmpty)
+            #expect(engine.execute(create(.after("Elsewhere"))).error?.code == .notFound)
+            backend.data.sections.append(Section(id: "S4", name: "First", listID: "L1"))
+            #expect(engine.execute(create(.before("First"))).error?.code == .ambiguous)
+            #expect(markers == 1)
+            #expect(engine.execute(create(.after("s1"))).status == .ok)
+            #expect(backend.actions.last == .section(.create(list: "L1", name: "New", position: .after("S1"))))
+            #expect(markers == 2)
+        }
+    }
     @Test func sectionCatalogResolvesExactListBeforeScopedNativeRead() throws {
         try fixture { backend, url in
             backend.data.lists[0].fields.name = "Home:Today"
@@ -404,6 +421,34 @@ struct OperationsTests {
             }
             #expect(engine.execute(.update(id: "R1", version: version, patch: patch)).error?.code == .conflict)
             #expect(backend.mutationCalls == 0)
+        }
+    }
+    @Test func optionalVersionsStillRecheckTheSnapshot() throws {
+        try fixture { backend, url in
+            let engine = Operations(backend: backend, journalURL: url)
+            var patch = ReminderPatch()
+            patch.notes = .set("edited")
+            let commands: [(String?) -> Command] = [
+                { .update(id: "R1", version: $0, patch: patch) },
+                { .complete(id: "R1", version: $0, completed: true) },
+                { .delete(id: "R1", version: $0) },
+            ]
+            for command in commands {
+                #expect(engine.execute(command("")).error?.code == .invalidInput)
+                backend.lookupCount = 0
+                backend.lookup = { id in
+                    if backend.lookupCount == 2 { backend.items[id]?.fields.title += "!" }
+                }
+                #expect(engine.execute(command(nil)).error?.code == .conflict)
+                #expect(backend.mutationCalls == 0)
+            }
+            backend.lookup = nil
+            #expect(engine.execute(commands[0](nil)).status == .ok)
+            #expect(backend.items["R1"]?.fields.notes == "edited")
+            #expect(engine.execute(commands[1](nil)).status == .ok)
+            #expect(backend.items["R1"]?.fields.completed == true)
+            #expect(engine.execute(commands[2](nil)).status == .ok)
+            #expect(backend.deletedItems["R1"] != nil)
         }
     }
     @Test func smartFilterValidationRejectsImpossibleInputsBeforeBackend() throws {

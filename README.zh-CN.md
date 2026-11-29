@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文
 
-纯 Swift 编写的 macOS 原生 Apple Reminders 应用，支持作为 CLI 直接使用，或作为本地 MCP Server 运行。
+用于管理 Apple 提醒事项的 macOS 原生命令行工具，无第三方依赖。
 
-支持定时、重复、地点触发、共享列表、标签、分栏（Sections）和智能列表等全套功能。由于 Apple 公开的 `EventKit` 做不到其中不少能力，本项目直接基于系统底层的 `ReminderKit` 框架实现。
+支持定时、重复、地点触发、共享列表、标签、分栏和智能列表。公开的 `EventKit` 没有提供其中不少能力，因此本工具直接使用系统的 `ReminderKit` 框架。
 
 接入你的 Agent Harness（或者直接让 AI 跑一下 `reminder --help`），平时随口就能用：
 
@@ -23,9 +23,7 @@ reminder lists
 
 首次运行 `reminder setup` 会请求系统「提醒事项」授权，跑一下 `reminder lists` 能看到自己的列表即配置完成。
 
-## 接入方式
-
-### CLI（Claude Code / Codex / Cursor 等）
+## 用法
 
 在 `CLAUDE.md` 或 `AGENTS.md` 里加一句即可，Agent 会按需查看子命令用法：
 
@@ -33,34 +31,29 @@ reminder lists
 使用 `/opt/homebrew/bin/reminder` 管理 Apple Reminders，调用前先运行 `reminder --help` 查看用法。
 ```
 
-### MCP Server（Claude Desktop 等）
+也可以直接在终端使用：
 
-```json
-{
-  "mcpServers": {
-    "reminders": {
-      "command": "/opt/homebrew/bin/reminder",
-      "args": ["mcp"]
-    }
-  }
-}
+```sh
+reminder add '带充电器' '带护照' --list 旅行 --due 2030-05-09
+reminder find --list 旅行 --no-completed
+reminder edit '带充电器' --notes '再带一根备用线'
 ```
 
 ## 说明
 
-- 只需要系统的「提醒事项」（Reminders）访问权限，不需要 Full Disk Access 或 root（仅 `reminder image` 导出附件原图文件时需额外授权）。
+- 日常命令只需「提醒事项」权限，不需要 root 或「完全磁盘访问权限」。用 `reminder image` 读取附件原图时，需额外给 `Reminder.app` 开启「完全磁盘访问权限」。
 - 预编译包使用 ad-hoc 签名（未公证），`brew upgrade` 升级版本后如提示无权限，重新运行一次 `reminder setup` 即可。
 - 需要 Apple silicon 与 macOS 26+（基于系统私有 `ReminderKit` 框架，系统大版本更新可能影响兼容性）。
 
 ## 文档
 
 - [安装与源码编译](docs/install.md)
-- [CLI / MCP 接口与 JSON Schema](docs/facade-api.md)
+- [CLI 命令、参数与 JSON 输出](docs/cli.md)
 - [功能范围与边界说明](docs/coverage.md)
 - [架构设计](ARCHITECTURE.md)
 
 ## 致谢与协议
 
-私有 API 与架构调研参考了 [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) 和 [viticci/remctl](https://github.com/viticci/remctl)。MCP 基于 [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk)。
+感谢 [viticci/remctl](https://github.com/viticci/remctl) 以及[原生 API 笔记](docs/native-api.md)中列出的 ReminderKit 研究参考。
 
 [MIT License](LICENSE)

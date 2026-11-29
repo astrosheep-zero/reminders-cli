@@ -10,7 +10,7 @@ public enum GroupAction: Codable, Sendable, Equatable {
     case create(String), rename(String, name: String), delete(String, confirmed: Bool)
 }
 public enum SectionAction: Codable, Sendable, Equatable {
-    case create(list: String, name: String)
+    case create(list: String, name: String, position: Position? = nil)
     case update(list: String, section: String, patch: SectionPatch)
     case delete(list: String, section: String, confirmed: Bool)
 }
@@ -29,9 +29,9 @@ public enum Command: Codable, Sendable, Equatable {
     case find(ReminderQuery)
     case show(String)
     case create(ReminderDraft)
-    case update(id: String, version: String, patch: ReminderPatch)
-    case complete(id: String, version: String, completed: Bool)
-    case delete(id: String, version: String)
+    case update(id: String, version: String?, patch: ReminderPatch)
+    case complete(id: String, version: String?, completed: Bool)
+    case delete(id: String, version: String?)
     case restore(id: String, list: String?)
     case deleted
     case catalog(CatalogScope, list: String? = nil)
@@ -73,7 +73,19 @@ public struct MutationResult: Codable, Sendable, Equatable {
     public var lists: [ReminderList]
     public var count: Int { affectedIDs.count }
     public init(affectedIDs: [String], reminders: [Reminder] = [], lists: [ReminderList] = []) {
-        self.affectedIDs = affectedIDs; self.reminders = reminders; self.lists = lists
+        self.affectedIDs = affectedIDs
+        self.reminders = reminders
+        self.lists = lists
+    }
+    private enum CodingKeys: String, CodingKey { case affectedIDs, reminders, lists }
+    private enum ReceiptKey: String, CodingKey { case count }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(affectedIDs, forKey: .affectedIDs)
+        try c.encode(reminders, forKey: .reminders)
+        try c.encode(lists, forKey: .lists)
+        var receipt = encoder.container(keyedBy: ReceiptKey.self)
+        try receipt.encode(count, forKey: .count)
     }
 }
 public struct DeletedResult: Codable, Sendable, Equatable {

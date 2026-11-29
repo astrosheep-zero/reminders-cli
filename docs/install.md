@@ -1,6 +1,6 @@
-# Installation and MCP setup
+# Installation and setup
 
-`reminder` requires Apple silicon and macOS 26 or later. Private ReminderKit behavior can change between macOS versions. Mirror builds use ad-hoc signing and are not Developer ID signed or notarized.
+`reminder` requires Apple silicon and macOS 26 or later. Private ReminderKit behavior can change between macOS versions. Prebuilt Homebrew binaries use ad-hoc signing and are not Developer ID signed or notarized.
 
 ## Homebrew (prebuilt)
 
@@ -15,9 +15,9 @@ reminder setup
 
 The Homebrew formula installs a prebuilt arm64 `Reminder.app` into its `libexec` directory and a `bin/reminder` exec wrapper that keeps the executable inside its bundle. No Swift toolchain, Xcode or Command Line Tools are required.
 
-Installation does not launch the app, request Reminders access or change keychains. Run `reminder setup` yourself to request full Reminders access; normal commands refuse when access is missing. macOS may require you to approve the unsigned app under System Settings > Privacy & Security the first time it runs. An ad-hoc signature has an unstable code identity across upgrades, so a later version may require running `reminder setup` again.
+Installation does not launch the app, request Reminders access or change keychains. Run `reminder setup` yourself to request full Reminders access; normal commands refuse when access is missing. macOS may require you to approve the app under System Settings > Privacy & Security the first time it runs. An ad-hoc signature has an unstable code identity across upgrades, so a later version may require running `reminder setup` again.
 
-`reminder --version` reports the installed version. `--version --json` adds the build ID. `reminder --help` lists commands and global options; `reminder <cmd> --help [--json]` reports that command's exact CLI options and input JSON schema.
+`reminder --version` reports the installed version. `--version --json` adds the build ID. `reminder --help` lists commands; `reminder <cmd> --help` shows syntax and examples. See the [CLI reference](cli.md) for flat flags, JSON output, and batching.
 
 ## Build from source
 
@@ -25,18 +25,18 @@ Installation does not launch the app, request Reminders access or change keychai
 git clone https://github.com/astrosheep-zero/reminders-cli.git
 cd reminders-cli
 bash scripts/test.sh
-bash scripts/build-app.sh
+SIGNING_IDENTITY="-" bash scripts/build-app.sh
 ./dist/reminder --version
 ./dist/reminder doctor --json
 ./dist/reminder setup
 ```
 
-Source builds require a Swift 6.2 or later toolchain (Xcode or Command Line Tools). `scripts/build-app.sh` creates `dist/Reminder.app` and the adjacent `dist/reminder` exec wrapper. It does not install into Applications or PATH, change keychains or TCC settings, launch the app or request permission.
+Source builds require a Swift 6.2 or later toolchain (Xcode or Command Line Tools). There are no external package dependencies. `scripts/build-app.sh` creates `dist/Reminder.app` and the adjacent `dist/reminder` exec wrapper. It does not install into Applications or PATH, change keychains or TCC settings, launch the app or request permission.
 
 To produce a release tarball instead of only local output:
 
 ```sh
-bash scripts/build-app.sh --archive /tmp/reminder.tar.gz
+SIGNING_IDENTITY="-" bash scripts/build-app.sh --archive /tmp/reminder.tar.gz
 ```
 
 The archive contains `Reminder.app` and the `reminder` wrapper with extended-attribute clutter suppressed, suitable for a Homebrew formula.
@@ -50,23 +50,6 @@ SIGNING_IDENTITY='YOUR_EXISTING_CERTIFICATE_FINGERPRINT' bash scripts/build-app.
 or place its exact 40-hex SHA-1 certificate fingerprint in `~/.config/reminders-cli/signing-identity`. An explicit environment variable takes precedence. An invalid configured fingerprint or unavailable identity fails the build rather than silently falling back to ad-hoc signing. A stable signer and designated requirement can retain TCC consent across updates, but that must be verified on the host; the certificate name alone is not an identity.
 
 Keep `dist/reminder` beside `dist/Reminder.app`. `swift run` is a development build with a deterministic development handshake ID, not a stable signing identity for permissions.
-
-## MCP client configuration
-
-Use the installed executable with the `mcp` argument:
-
-```json
-{
-  "mcpServers": {
-    "reminders": {
-      "command": "/opt/homebrew/bin/reminder",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-For a source build, set `command` to the absolute path of `dist/reminder`. Run `reminder setup` explicitly before using tools; MCP startup does not request permission. MCP uses standard input/output, so launch it through your MCP client and keep stdout reserved for protocol messages. See the [facade and MCP API](facade-api.md) for tool names and schemas.
 
 ## Current limitations
 

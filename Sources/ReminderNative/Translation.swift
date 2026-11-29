@@ -129,50 +129,48 @@ enum Translation {
         }, childIDs: value(raw, "childIDs"), creationDate: raw["creationDate"] as? Date,
             lastModifiedDate: raw["lastModifiedDate"] as? Date, completionDate: raw["completionDate"] as? Date)
     }
-    /// Creation shares sparse translation without depending on Codable's associated-value layout.
-    static func creationFields(_ f: ReminderFields) throws -> [String: Any] {
-        func set<T>(_ value: T?) -> Change<T> { value.map(Change.set) ?? .absent }
-        var p = ReminderPatch()
-        p.title = .set(f.title); p.listID = .set(f.listID); p.notes = set(f.notes)
-        p.due = set(f.due); p.start = set(f.start); p.recurrence = set(f.recurrence)
-        p.earlyAlerts = .set(f.earlyAlerts); p.location = set(f.location); p.contact = set(f.contact); p.url = set(f.url)
-        p.priority = .set(f.priority); p.flagged = .set(f.flagged); p.urgent = .set(f.urgent); p.completed = .set(f.completed)
-        p.tags = .set(f.tags); p.parentID = set(f.parentID); p.sectionID = set(f.sectionID)
-        p.position = set(f.position); p.assigneeID = set(f.assigneeID)
-        return try patch(p)
+    static func creationFields(_ fields: ReminderFields) throws -> [String: Any] {
+        try changes(draft: fields)
     }
     static func patch(_ patch: ReminderPatch) throws -> [String: Any] {
+        try changes(patch)
+    }
+    /// One field map for creation and sparse patches; nil draft values stay absent.
+    private static func changes(_ patch: ReminderPatch = ReminderPatch(), draft: ReminderFields? = nil) throws -> [String: Any] {
         var result: [String: Any] = [:]
-        func apply<T>(_ key: String, _ change: Change<T>, clear: Any = NSNull(), encode: (T) throws -> Any) throws {
+        func apply<T>(_ key: String, _ change: Change<T>, _ initial: T?, clear: Any = NSNull(), encode: (T) throws -> Any = { $0 }) rethrows {
             switch change {
-            case .absent: break
+            case .absent: result[key] = try initial.map(encode)
             case .set(let value): result[key] = try encode(value)
             case .clear: result[key] = clear
             }
         }
         guard patch.title != .clear, patch.listID != .clear else { throw Failure(.invalidInput, "Title and list cannot be cleared") }
         guard patch.position != .clear else { throw Failure(.unsupported, "Native manual ordering has no clear-position operation") }
-        for (key, change) in [("title", patch.title), ("listID", patch.listID), ("notes", patch.notes),
-                              ("url", patch.url), ("parentID", patch.parentID), ("sectionID", patch.sectionID), ("assigneeID", patch.assigneeID)] {
-            try apply(key, change) { $0 }
+        for (key, change, initial) in [("title", patch.title, draft?.title), ("listID", patch.listID, draft?.listID),
+                                       ("notes", patch.notes, draft?.notes), ("url", patch.url, draft?.url),
+                                       ("parentID", patch.parentID, draft?.parentID), ("sectionID", patch.sectionID, draft?.sectionID),
+                                       ("assigneeID", patch.assigneeID, draft?.assigneeID)] {
+            try apply(key, change, initial)
         }
-        try apply("due", patch.due, encode: components)
-        try apply("start", patch.start, encode: components)
-        try apply("repeat", patch.recurrence, encode: recurrence)
-        try apply("early", patch.earlyAlerts, clear: [[Int]]()) { alerts in
+        apply("due", patch.due, draft?.due, encode: components)
+        apply("start", patch.start, draft?.start, encode: components)
+        try apply("repeat", patch.recurrence, draft?.recurrence, encode: recurrence)
+        try apply("early", patch.earlyAlerts, draft?.earlyAlerts, clear: [[Int]]()) { alerts in
             try alerts.map { alert in
                 guard let unit = units.firstIndex(of: alert.unit), alert.before >= 0 else { throw Failure(.invalidInput, "Invalid early reminder") }
                 return [unit, -alert.before]
             }
         }
-        try apply("location", patch.location, encode: location)
-        try apply("contact", patch.contact) { ["phones": $0.phones, "emails": $0.emails] }
-        try apply("priority", patch.priority, clear: 0) { priorities[$0]! }
-        try apply("flagged", patch.flagged, clear: false) { $0 }
-        try apply("urgent", patch.urgent, clear: false) { $0 }
-        try apply("completed", patch.completed, clear: false) { $0 }
-        try apply("tags", patch.tags, clear: [String]()) { $0 }
-        try apply("position", patch.position, encode: position)
+        apply("location", patch.location, draft?.location, encode: location)
+        apply("contact", patch.contact, draft?.contact) { ["phones": $0.phones, "emails": $0.emails] }
+        apply("priority", patch.priority, draft?.priority, clear: 0) { priorities[$0]! }
+        for (key, change, initial) in [("flagged", patch.flagged, draft?.flagged), ("urgent", patch.urgent, draft?.urgent),
+                                       ("completed", patch.completed, draft?.completed)] {
+            try apply(key, change, initial, clear: false)
+        }
+        try apply("tags", patch.tags, draft?.tags, clear: [String]())
+        apply("position", patch.position, draft?.position, encode: position)
         if !patch.removeImageIDs.isEmpty { result["removeImages"] = patch.removeImageIDs }
         return result
     }

@@ -1,7 +1,6 @@
 import Foundation
 import Security
 import ReminderCore
-import ReminderFacade
 
 /// Static bundle/signature inspection is separate from the explicitly authorized, read-only sentinel probe.
 enum Doctor {

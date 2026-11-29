@@ -1,162 +1,126 @@
-import Testing
 import Foundation
+import Testing
 import ReminderCore
 @testable import ReminderCLI
 
 struct ParserTests {
-    func command(_ args: [String]) throws -> Command {
-        guard case .worker(.operation(let command)) = try CLIParser.parse(args).request else {
-            throw CLIParser.invalid("Test expected operation")
+    private func operations(_ args: [String]) throws -> [Command] {
+        guard case .worker(.operations(let commands, batchMode: false)) = try CLIParser.parse(args).request else {
+            throw invalid("Expected CLI operations")
         }
-        return command
+        return commands
     }
-    @Test func creationWithComplexTypedFields() throws {
-        let args = ["add", "Trip", "--list", "Inbox", "--fields-json", #"{"due":{"kind":"date","value":{"year":2030,"month":2,"day":3}},"start":{"kind":"localDateTime","value":{"year":2030,"month":2,"day":2},"hour":9,"minute":30,"second":0},"recurrence":{"frequency":"monthly","interval":2,"weekdays":[{"day":2,"ordinal":1}],"monthDays":[],"months":[],"end":{"kind":"count","value":4}},"earlyAlerts":[{"before":1,"unit":"days"}],"location":{"kind":"place","title":"Station","latitude":31.2,"longitude":121.5,"radius":100,"when":"arriving"},"contact":{"phones":["+123456"],"emails":[]},"priority":"high","tags":["travel"],"parent":"parent","section":"section","position":{"kind":"after","value":"neighbor"},"assignee":"me","url":"https://example.com","flagged":true}"#]
-        guard case .create(let draft) = try command(args) else { throw CLIParser.invalid("Expected create") }
-        #expect(draft.fields.title == "Trip")
-        #expect(draft.fields.due == .date(CalendarDate(2030, 2, 3)))
-        #expect(draft.fields.recurrence?.weekdays == [RecurrenceDay(.monday, ordinal: 1)])
-        #expect(draft.fields.earlyAlerts == [EarlyAlert(before: 1, unit: .days)])
-        #expect(draft.fields.assigneeID == "me")
-        #expect(draft.fields.flagged)
+
+    @Test func addSharesFlatOptionsAndParsesCivilDateAndTriggers() throws {
+        let commands = try operations(["add", "Trip", "Hotel", "--json", "--list=Inbox", "--due", "2030-02-03T09:30", "--start=2030-02-02",
+            "--repeat", "monthly", "--every=2", "--weekdays", "1mon,-1fri", "--month-days", "1,15", "--months", "1,12",
+            "--until", "2031-01-01", "--alert", "30m,2h", "--alert=1mo", "--place", "Station", "--lat=31.2", "--lon", "-121.5",
+            "--when", "leaving", "--address", "Central", "--contact-phone", "+1234,+5678", "--contact-email", "a@example.test",
+            "--parent", "P", "--section", "S", "--after", "Other trip", "--assignee", "me", "--url=https://example.test",
+            "--tags=travel,work", "--tag", "urgent", "--flagged", "--urgent", "--no-completed", "--priority", "high"])
+        #expect(commands.count == 2)
+        let expected = ReminderFields(title: "Trip", listID: "Inbox", due: .localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0),
+            start: .date(CalendarDate(2030, 2, 2)), recurrence: Recurrence(frequency: .monthly, interval: 2,
+                weekdays: [RecurrenceDay(.monday, ordinal: 1), RecurrenceDay(.friday, ordinal: -1)], monthDays: [1, 15], months: [1, 12], end: .until(CalendarDate(2031, 1, 1))),
+            earlyAlerts: [EarlyAlert(before: 30, unit: .minutes), EarlyAlert(before: 2, unit: .hours), EarlyAlert(before: 1, unit: .months)],
+            location: .place(title: "Station", latitude: 31.2, longitude: -121.5, radius: 100, address: "Central", when: .leaving),
+            contact: ContactAlert(phones: ["+1234", "+5678"], emails: ["a@example.test"]), url: "https://example.test", priority: .high,
+            flagged: true, urgent: true, tags: ["travel", "work", "urgent"], parentID: "P", sectionID: "S", position: .after("Other trip"), assigneeID: "me")
+        var second = expected
+        second.title = "Hotel"
+        #expect(commands == [.create(ReminderDraft(fields: expected)), .create(ReminderDraft(fields: second))])
     }
-    @Test func creationCanDeferListSelectionToCore() throws {
-        #expect(try command(["add", "Title"]) == .create(ReminderDraft(fields: ReminderFields(title: "Title", listID: ""))))
-        #expect(try command(["add", "Child", "--fields-json", #"{"parent":"P"}"#]) == .create(ReminderDraft(fields: ReminderFields(title: "Child", listID: "", parentID: "P"))))
+
+    @Test func sparseEditAndOptionalVersions() throws {
+        var patch = ReminderPatch()
+        patch.title = .set("New")
+        patch.notes = .clear
+        patch.earlyAlerts = .clear
+        patch.location = .set(.gettingOutOfCar)
+        patch.completed = .set(false)
+        patch.removeImageIDs = ["A", "B", "C"]
+        #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alerts", "--car=out", "--no-completed",
+            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", version: nil, patch: patch)])
+        #expect(try operations(["done", "a", "b"]) == [.complete(id: "a", version: nil, completed: true), .complete(id: "b", version: nil, completed: true)])
+        #expect(try operations(["undo", "a", "--expect-version=latest"]) == [.complete(id: "a", version: "latest", completed: false)])
+        #expect(try operations(["delete", "a", "b"]) == [.delete(id: "a", version: nil), .delete(id: "b", version: nil)])
+        #expect(try operations(["restore", "a", "b", "--list", "Work"]) == [.restore(id: "a", list: "Work"), .restore(id: "b", list: "Work")])
+        let literal = try CLIParser.parse(["show", "--", "--help", "--json", "-x"])
+        #expect(!literal.json)
+        #expect(literal.request == .worker(.operations([.show("--help"), .show("--json"), .show("-x")], batchMode: false)))
     }
-    @Test func patchPreservesAbsentSetAndClear() throws {
-        guard case .update(let id, let version, let patch) = try command([
-            "edit", "id", "--version", "v1", "--set-json", #"{"flagged":false,"tags":[],"notes":""}"#,
-            "--clear", "due,location,assignee"
-        ]) else { throw CLIParser.invalid("Expected update") }
-        #expect(id == "id"); #expect(version == "v1")
-        #expect(patch.flagged == .set(false)); #expect(patch.notes == .set(""))
-        #expect(patch.tags == .set([])); #expect(patch.due == .clear)
-        #expect(patch.location == .clear); #expect(patch.assigneeID == .clear)
-        #expect(patch.title == .absent)
-    }
-    @Test func queryAndSmartFilters() throws {
-        guard case .find(let query) = try command(["find", "--query-json", #"{"text":"coffee","matching":"prefix","tags":["work","home"],"excludeTags":["blocked"],"tagMatch":"any","includeCompleted":true,"completed":true,"flagged":false,"repeating":true,"hasLocation":true,"hasDueDate":false,"offset":4}"#, "--limit", "12"]) else { throw CLIParser.invalid("Expected find") }
-        #expect(query.limit == 12); #expect(query.flagged == false); #expect(query.includeCompleted); #expect(query.completed == true)
-        #expect(query.matching == .prefix); #expect(query.offset == 4); #expect(query.hasDueDate == false)
-        #expect(query.text == "coffee"); #expect(query.tags == ["work", "home"]); #expect(query.excludeTags == ["blocked"]); #expect(query.tagMatch == .any)
-        let flags = ["find", "--text", "coffee", "--matching", "prefix", "--tags-json", #"["work","home"]"#, "--exclude-tags-json", #"["blocked"]"#, "--tag-match", "any", "--include-completed", "--completed", "true", "--flagged", "false", "--repeating", "true", "--has-location", "true", "--has-due-date", "false", "--offset", "4", "--limit", "12"]
-        #expect(try command(flags) == .find(query))
-        for args in [["find", "--text", "coffee", "--query-json", #"{"text":"coffee"}"#], ["find", "--query-json", #"{"text":"coffee"}"#, "--text", "coffee"], ["find", "--query-json", #"{"scope":"title"}"#], ["find", "--query-json", #"{"query":{}}"#], ["find", "--flagged", "no"], ["find", "--offset", "-1"]] {
-            do { _ = try command(args); Issue.record("Expected invalid input") }
-            catch let error as Failure { #expect(error.code == .invalidInput) }
+
+    @Test func findFiltersAndContainers() throws {
+        guard case .find(let query) = try operations(["find", "milk", "--matching=prefix", "--include-completed", "--no-completed", "--flagged",
+            "--no-urgent", "--repeating", "--no-location", "--has-due", "--exclude-tags=home,travel", "--tag=work", "--tag-match=any", "--limit=5", "--offset=2"]).first else {
+            Issue.record("Expected query"); return
         }
-        let filters: [SmartFilter] = [.tags(["work"], match: .all), .date(.relative(past: 0, future: 7, unit: .days)), .priorities([.high]), .flagged(true), .lists(["L"]), .location(.gettingInCar)]
-        let text = #"[{"kind":"tags","value":["work"],"match":"all"},{"kind":"date","value":{"kind":"relative","past":0,"future":7,"unit":"days"}},{"kind":"priorities","value":["high"]},{"kind":"flagged","value":true},{"kind":"lists","value":["L"]},{"kind":"location","value":"gettingInCar"}]"#
-        guard case .smartList(.create(let smart)) = try command(["smart-lists", "add", "Today", "--fields-json", "{\"filters\":\(text)}"]) else { throw CLIParser.invalid("Expected smart list") }
-        #expect(smart.filters == filters); #expect(smart.name == "Today"); #expect(smart.match == .all)
-        var rename = SmartListPatch(); rename.name = "Renamed"
-        #expect(try command(["smart-lists", "edit", "S", "--set-json", #"{"name":"Renamed"}"#, "--clear", "color,icon"]) == .smartList(.update("S", rename, clear: [.color, .icon])))
+        #expect(query.text == "milk" && query.matching == .prefix && query.tagMatch == .any)
+        #expect(query.includeCompleted && query.completed == false && query.flagged == true && query.urgent == false)
+        #expect(query.repeating == true && query.hasLocation == false && query.hasDueDate == true)
+        #expect(query.tags == ["work"] && query.excludeTags == ["home", "travel"] && query.limit == 5 && query.offset == 2)
+        #expect(try operations(["lists", "add", "Work", "--pinned", "--sort=due", "--kind=groceries", "--after=Inbox"]) ==
+            [.list(.create(ListFields(name: "Work", pinned: true, kind: .groceries, sort: .due, position: .after("Inbox"))))])
+        #expect(try operations(["lists", "clear-completed", "L", "-y"]) == [.list(.clearCompleted("L", confirmed: true))])
+        #expect(try operations(["sections", "add", "Later", "--list=L", "--after=Today"]) == [.section(.create(list: "L", name: "Later", position: .after("Today")))])
+        #expect(try operations(["sections", "edit", "S", "--list=L", "--before=Next"]) == [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .before("Next"))))])
+        #expect(try operations(["groups", "rename", "Old", "New"]) == [.group(.rename("Old", name: "New"))])
+        #expect(try operations(["tags", "rename", "old", "new"]) == [.tag(.rename("old", name: "new"))])
+        #expect(try operations(["templates", "add", "Weekly", "--from-list", "Work", "--include-completed"]) == [.template(.create(name: "Weekly", list: "Work", includeCompleted: true))])
+        let filters = #"[{"kind":"date","value":{"kind":"range","from":"2030-01-01","before":"2031-01-01"}}]"#
+        #expect(try operations(["smart-lists", "add", "Soon", "--filters", filters]) == [.smartList(.create(SmartListDraft(name: "Soon", filters: [.date(.range(from: CalendarDate(2030, 1, 1), before: CalendarDate(2031, 1, 1)))])))])
     }
-    @Test func containerActionsAndRequiredConfirmation() throws {
-        let samples: [[String]] = [
-            ["lists"], ["lists", "add", "Inbox"],
-            ["lists", "edit", "L", "--set-json", #"{"name":"New","pinned":true,"kind":"groceries","sort":"title"}"#],
-            ["lists", "edit", "L", "--set-json", #"{"name":"Renamed"}"#], ["lists", "edit", "L", "--clear", "icon,group"],
-            ["lists", "delete", "L", "--yes"], ["lists", "clear-completed", "L", "--yes"],
-            ["groups"], ["groups", "add", "Work"], ["groups", "edit", "G", "--set-json", #"{"name":"New"}"#], ["groups", "delete", "G", "--yes"],
-            ["sections", "--list", "L"], ["sections", "add", "A", "--list", "L"],
-            ["sections", "edit", "S", "--list", "L", "--set-json", #"{"name":"B","position":{"kind":"before","value":"other"}}"#],
-            ["sections", "delete", "S", "--list", "L", "--yes"],
-            ["tags"], ["tags", "edit", "old", "--set-json", #"{"name":"new"}"#], ["tags", "delete", "old", "--yes"],
-            ["smart-lists"], ["smart-lists", "add", "A", "--fields-json", #"{"filters":[{"kind":"flagged","value":true}]}"#],
-            ["smart-lists", "edit", "S", "--set-json", #"{"match":"any"}"#],
-            ["smart-lists", "delete", "S", "--yes"], ["templates"],
-            ["templates", "add", "T", "--list", "L", "--include-completed"],
-            ["templates", "use", "T", "--name", "New list"], ["templates", "delete", "T", "--yes"]
-        ]
-        for sample in samples {
-            _ = try command(sample)
-            if sample.contains("--yes") {
-                #expect(throws: Failure.self) { try command(sample.filter { $0 != "--yes" }) }
-            }
-        }
+
+    @Test(arguments: [
+        ["done", "a", "b", "--expect-version=token"], ["edit", "A", "--expect-version="], ["edit", "A"],
+        ["edit", "A", "--notes=x", "--clear=notes"], ["edit", "A", "--clear=notes,notes"], ["find", "a", "--text=b"],
+        ["find", "--flagged", "--no-flagged"], ["find", "--limit=4", "--limit", "5"], ["find", "--completed=false"],
+        ["add", "X", "--due=2030-02-03T09:30Z"], ["add", "X", "--due=2030-02-03T09:30+08:00"],
+        ["add", "X", "--due=2030-02-29"], ["add", "X", "--before=A", "--after=B"],
+        ["edit", "A", "--lat=3"], ["edit", "A", "--car=in", "--place=X"], ["edit", "A", "--every=2"],
+        ["edit", "A", "--repeat=daily", "--count=3", "--until=2030-01-01"], ["image", "R", "I"],
+        ["groups", "delete", "G"], ["sections", "delete", "S", "--yes"], ["templates", "add", "T"],
+        ["smart-lists", "add", "Soon", "--filters", #"[{"kind":"date","value":{"kind":"range","from":"2030-01-01T00:00"}}]"#],
+    ]) func invalidGrammar(_ args: [String]) {
+        #expect(throws: Failure.self) { try CLIParser.parse(args) }
     }
-    @Test func sectionEditParsesSparseNameOrderAndCombinedChanges() throws {
-        #expect(try command(["sections", "edit", "S", "--list", "L", "--set-json", #"{"name":"B"}"#]) == .section(.update(list: "L", section: "S", patch: SectionPatch(name: "B"))))
-        #expect(try command(["sections", "edit", "S", "--list", "L", "--set-json", #"{"position":{"kind":"before","value":"A"}}"#]) == .section(.update(list: "L", section: "S", patch: SectionPatch(position: .before("A")))))
-        #expect(try command(["sections", "edit", "S", "--list", "L", "--set-json", #"{"name":"B","position":{"kind":"after","value":"A"}}"#]) == .section(.update(list: "L", section: "S", patch: SectionPatch(name: "B", position: .after("A")))))
-        #expect(throws: Failure.self) { try command(["sections", "edit", "S", "--set-json", #"{"name":"B"}"#]) }
-        #expect(throws: Failure.self) { try command(["sections", "edit", "S", "--list", "L", "--set-json", "{}"]) }
+
+    @Test func batchFileAndStdinUseTheSameCommands() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-batch-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"[{"op":"add","title":"Trip","due":"2030-03-04","tags":["a","b"]},{"op":"done","id":"--literal"},{"op":"find","text":"Trip","flagged":false,"limit":7},{"op":"sections edit","id":"S","list":"L","before":"N"}]"#.utf8).write(to: url)
+        let invocation = try CLIParser.parse(["batch", "--file=\(url.path)", "--json"])
+        #expect(invocation.json)
+        let expected = try operations(["add", "Trip", "--due=2030-03-04", "--tags=a,b"]) + operations(["done", "--", "--literal"])
+            + operations(["find", "Trip", "--no-flagged", "--limit=7"]) + operations(["sections", "edit", "S", "--list=L", "--before=N"])
+        #expect(invocation.request == .worker(.operations(expected, batchMode: true)))
+        let stdin = try FileHandle(forReadingFrom: url)
+        defer { try? stdin.close() }
+        #expect(try CLIParser.parse(["batch"], stdin: stdin).request == invocation.request)
+        try Data(#"[{"op":"done","id":"A"},{"op":"add","title":"B","due":"2030-03-04Z"}]"#.utf8).write(to: url)
+        #expect(throws: Failure.self) { try CLIParser.parse(["batch", "--file", url.path]) }
     }
-    @Test func reminderActionsAndLiteralArguments() throws {
-        #expect(try command(["show", "--", "--json"]) == .show("--json"))
-        #expect(try command(["done", "id", "--version", "v"]) == .complete(id: "id", version: "v", completed: true))
-        #expect(try command(["done", "id", "--version", "v", "--undo"]) == .complete(id: "id", version: "v", completed: false))
-        #expect(try command(["delete", "id", "--version", "v"]) == .delete(id: "id", version: "v"))
-        #expect(try command(["restore", "id", "--list", "L"]) == .restore(id: "id", list: "L"))
-        #expect(try command(["deleted"]) == .deleted)
-        for scope in CatalogScope.allCases {
-            let family = scope == .smartLists ? "smart-lists" : scope.rawValue
-            #expect(try command([family]) == .catalog(scope))
-        }
-        #expect(try command(["sections", "--list", "A:B"]) == .catalog(.sections, list: "A:B"))
-        #expect(try command(["image", "id", "image"]) == .image(reminderID: "id", imageID: "image"))
-        #expect(try CLIParser.parse(["--json", "doctor"]) == Invocation(request: .worker(.doctor), json: true))
-        #expect(try CLIParser.parse(["setup"]).request == .worker(.setup))
-    }
-    @Test func mcpEntrypointIsRejectedAsUnknown() {
-        for args in [["mcp"], ["mcp", "--json"], ["help", "mcp"]] {
-            #expect(throws: Failure.self) { try CLIParser.parse(args) }
-        }
-    }
-    @Test func versionAndTieredHelpRequests() throws {
-        #expect(try CLIParser.parse(["--version"]) == Invocation(request: .version, json: false))
-        #expect(try CLIParser.parse(["version", "--json"]) == Invocation(request: .version, json: true))
-        #expect(try CLIParser.parse(["add", "--help"]) == Invocation(request: .help("add"), json: false))
-        #expect(try CLIParser.parse(["sections", "edit", "--help", "--json"]) == Invocation(request: .help("sections edit"), json: true))
-        #expect(try CLIParser.parse(["help", "lists", "edit"]).request == .help("lists edit"))
-        #expect(try CLIParser.parse(["--help"]).request == .help(nil))
-        #expect(try CLIParser.parse([]).request == .help(nil))
-        for args in [["version", "extra"], ["unknown", "--help"], ["help", "unknown"], ["--version", "version"],
-                     ["tags", "add", "--help"], ["--bogus", "--help"], ["help", "sections", "edit", "extra"], ["--", "--help"]] {
-            #expect(throws: Failure.self) { try CLIParser.parse(args) }
-        }
-    }
-    @Test func invalidInputsDoNotReadImageOrReachWorker() {
-        let samples: [[String]] = [
-            ["edit", "id"], ["done", "id"], ["delete", "id"],
-            ["find", "--selector", "anything"], ["find", "--limit", "0"], ["show"],
-            ["find", "--text", "x", "--text", "y"], ["edit", "id", "--version", "v"],
-            ["edit", "id", "--version", "v", "--set-json", #"{"notes":null}"#],
-            ["edit", "id", "--version", "v", "--set-json", #"{"notes":"x"}"#, "--clear", "notes"],
-            ["edit", "id", "--version", "v", "--clear", "due,due"],
-            ["add", "T", "--list", "L", "--fields-json", #"{"listID":"other"}"#],
-            ["add", "T", "--list", "L", "--fields-json", #"{"unknown":1}"#],
-            ["add", "T", "--list", "L", "--fields-json", #"{"priority":"critical"}"#],
-            ["add", "T", "--list", "L", "--fields-json", #"{"due":{"kind":"date","value":{"year":2030,"month":2,"day":31}}}"#],
-            ["add", "T", "--list", "L", "--fields-json", #"{"due":{"kind":"date","value":{"year":2030,"month":2,"day":3,"typo":2}}}"#],
-            ["show", ""], ["--worker", "--json"]
-        ]
-        for sample in samples {
-            #expect(throws: Failure.self) {
-                try CLIParser.parse(sample, readImage: { _ in Issue.record("Must not read images"); return Data() })
-            }
-        }
-    }
-    @Test func imageReaderUsesBoundedRegularFiles() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-\(UUID())", isDirectory: true)
+
+    @Test func imageReadsOnlyBoundedRegularFilesAndInfersType() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("fixture.png")
-        try Data([1, 2, 3]).write(to: file)
-        #expect(try CLIParser.readImage(file.path) == Data([1, 2, 3]))
-        #expect(throws: Failure.self) { try CLIParser.readImage(directory.path) }
-        try Data().write(to: file)
-        #expect(throws: Failure.self) { try CLIParser.readImage(file.path) }
-    }
-    @Test func imageBytesAreReadInFrontend() throws {
-        var paths: [String] = []
-        let invocation = try CLIParser.parse(["add", "T", "--list", "L", "--image", "/private/photo.png", "--image-type", "image/png"], readImage: { path in paths.append(path); return Data([1, 2, 3]) })
-        guard case .worker(.operation(.create(let draft))) = invocation.request else { throw CLIParser.invalid("Expected create") }
-        #expect(paths == ["/private/photo.png"])
-        #expect(draft.images == [ImageInput(fileName: "photo.png", contentType: "image/png", bytes: Data([1, 2, 3]))])
-        let encoded = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
-        #expect(!encoded.contains("/private/"))
+        let jpeg = directory.appendingPathComponent("one.jpeg"), magic = directory.appendingPathComponent("no-extension")
+        try Data([0xff, 0xd8, 0xff, 0xd9]).write(to: jpeg)
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="))
+        try png.write(to: magic)
+        guard case .create(let draft) = try operations(["add", "Pictures", "--image=\(jpeg.path),\(magic.path)"]).first else {
+            Issue.record("Expected draft"); return
+        }
+        #expect(draft.images.map(\.contentType) == ["image/jpeg", "image/png"])
+        #expect(draft.images[1].bytes == png)
+        #expect(throws: Failure.self) { try operations(["add", "X", "--image=\(directory.path)"]) }
+        let handle = try FileHandle(forWritingTo: jpeg)
+        try handle.truncate(atOffset: 16 * 1024 * 1024 + 1)
+        try handle.close()
+        #expect(throws: Failure.self) { try operations(["add", "X", "--image=\(jpeg.path)"]) }
+        let invocation = try CLIParser.parse(["image", "R", "I", "--out=\(jpeg.path)"])
+        #expect(invocation.imageOut == jpeg.path)
+        #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], batchMode: false)))
     }
 }
