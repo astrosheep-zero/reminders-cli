@@ -203,6 +203,7 @@ struct ReminderNativeTests {
             return nil
         }, &error)
         #expect(result == nil)
+        #expect(RNErrorDomain == "ReminderCLI.Native")
         #expect(error?.domain == RNErrorDomain)
         #expect(error?.code == 1)
         #expect(error?.localizedDescription == "offline exception")

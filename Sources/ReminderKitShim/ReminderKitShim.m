@@ -1,11 +1,12 @@
 #import "ReminderKitShim.h"
 #import <objc/message.h>
 #import <EventKit/EventKit.h>
+#include <errno.h>
 
-NSErrorDomain const RNErrorDomain = @"RemindersPOC.Native";
+NSErrorDomain const RNErrorDomain = @"ReminderCLI.Native";
 static NSString * const RNFailureName = @"RNFailure";
 
-static void Refuse(RNErrorCode code, NSString *message) {
+__attribute__((noreturn)) static void Refuse(RNErrorCode code, NSString *message) {
     @throw [NSException exceptionWithName:RNFailureName reason:message userInfo:@{@"code": @(code)}];
 }
 static id Required(id value, NSString *operation) {
@@ -93,24 +94,46 @@ static id Fetch1(id target, const char *name, id argument) {
     return NativeResult(result, error, [NSString stringWithUTF8String:name]);
 }
 static NSString *ID(id objectID) {
-    if (!objectID) return nil;
-    return Required([O(objectID, "uuid") UUIDString], @"Object identifier");
+    return objectID ? Required([O(objectID, "uuid") UUIDString], @"Object identifier") : nil;
 }
 static NSString *ObjectID(id object) { return ID(O(object, "objectID")); }
+static NSArray *Map(NSArray *objects, id (^project)(id)) {
+    NSMutableArray *values = [NSMutableArray array];
+    for (id object in objects) [values addObject:project(object)];
+    return values;
+}
+static NSArray *ObjectIDs(NSArray *objects, NSString *operation) {
+    return Map(objects, ^id(id object) { return Required(ObjectID(object), operation); });
+}
+static id OptionalObject(id target, const char *name) {
+    return target ? O(target, name) : nil;
+}
 static void Put(NSMutableDictionary *dictionary, NSString *key, id value) {
     if (value) dictionary[key] = value;
 }
 static id Nullable(id value) { return value == NSNull.null ? nil : value; }
+static id CacheValue(NSMutableDictionary *cache, id key, id value) {
+    cache[key] = value ?: NSNull.null;
+    return value;
+}
 static BOOL SameID(NSString *a, NSString *b) { return a && b && [a caseInsensitiveCompare:b] == NSOrderedSame; }
+static NSUUID *ParseUUID(id value) {
+    return [value isKindOfClass:NSString.class] ? [[NSUUID alloc] initWithUUIDString:value] : nil;
+}
+static id DictionaryValue(id value, NSString *key) {
+    return [value isKindOfClass:NSDictionary.class] ? value[key] : nil;
+}
+static NSArray *UUIDRows(id rows, NSString *container, NSString *key) {
+    if (![rows isKindOfClass:NSArray.class])
+        Refuse(RNErrorBackend, container ? @"Native smart-list response has no reminder rows" : @"Native query returned invalid ID rows");
+    return Map(rows, ^id(id row) {
+        NSString *uuid = DictionaryValue(container ? DictionaryValue(row, container) : row, key);
+        if (!ParseUUID(uuid)) Refuse(RNErrorBackend, container ? @"Malformed native smart-list row" : @"Malformed native query ID");
+        return uuid.uppercaseString;
+    });
+}
 static NSArray *UUIDs(id rows, NSString *key) {
-    if (![rows isKindOfClass:NSArray.class]) Refuse(RNErrorBackend, @"Native query returned invalid ID rows");
-    NSMutableOrderedSet *ids = [NSMutableOrderedSet orderedSet];
-    for (id row in rows) {
-        NSString *uuid = [row isKindOfClass:NSDictionary.class] ? row[key] : nil;
-        if (![uuid isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:uuid]) Refuse(RNErrorBackend, @"Malformed native query ID");
-        [ids addObject:uuid.uppercaseString];
-    }
-    return ids.array;
+    return [NSOrderedSet orderedSetWithArray:UUIDRows(rows, nil, key)].array;
 }
 static id Color(NSDictionary *spec) {
     if (!spec) return nil;
@@ -178,6 +201,12 @@ static NSDictionary *ColorValue(id value) {
     _sectionlessLists = nil; _listsCache = nil;
     return result;
 }
+- (BOOL)guardBool:(void (^)(void))body error:(NSError **)error {
+    return [self guard:^id {
+        body();
+        return @YES;
+    } error:error] != nil;
+}
 // Shared guarded save edges. Lookups and change construction stay inside the fence;
 // commit still owns the may-have-mutated marker and request-owned identity receipts.
 - (NSString *)creating:(id (^)(id request))body error:(NSError **)error {
@@ -188,11 +217,16 @@ static NSDictionary *ColorValue(id value) {
     } error:error];
 }
 - (BOOL)updating:(id (^)(void))lookup selector:(const char *)selector apply:(void (^)(id object, id change, id request))body error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id request = [self request], object = lookup();
         body(object, Required(O1(request, selector, object), @"Native change item"), request);
-        [self commit:request]; return @YES;
-    } error:error] != nil;
+        [self commit:request];
+    } error:error];
+}
+- (BOOL)remove:(id (^)(void))lookup updating:(const char *)update selector:(const char *)remove error:(NSError **)error {
+    return [self updating:lookup selector:update apply:^(id object, id change, id request) {
+        V(change, remove);
+    } error:error];
 }
 - (id)request { return Required(O1([C(@"REMSaveRequest") alloc], "initWithStore:", _store), @"Save request"); }
 - (NSArray<NSString *> *)lastSavedReminderIDs { return _lastSavedReminderIDs ?: @[]; }
@@ -225,8 +259,7 @@ static NSDictionary *ColorValue(id value) {
     _lastSavedReminderIDs = [after.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 - (NSArray *)rawLists {
-    if (!_listsCache) _listsCache = Fetch(_store, "fetchEligibleDefaultListsWithError:");
-    return _listsCache;
+    return _listsCache ?: (_listsCache = Fetch(_store, "fetchEligibleDefaultListsWithError:"));
 }
 - (NSArray *)rawGroups {
     NSMutableArray *values = [NSMutableArray array];
@@ -236,16 +269,21 @@ static NSDictionary *ColorValue(id value) {
     return values;
 }
 - (id)find:(NSString *)identifier in:(NSArray *)objects {
-    if (![[NSUUID alloc] initWithUUIDString:identifier]) Refuse(RNErrorInvalidInput, @"Native identifiers must be UUIDs");
+    if (!ParseUUID(identifier)) Refuse(RNErrorInvalidInput, @"Native identifiers must be UUIDs");
     for (id object in objects) if (SameID(ObjectID(object), identifier)) return object;
     Refuse(RNErrorNotFound, [@"Object not found: " stringByAppendingString:identifier]);
-    return nil;
 }
 - (id)list:(NSString *)identifier { return [self find:identifier in:[self rawLists]]; }
 - (id)group:(NSString *)identifier { return [self find:identifier in:[self rawGroups]]; }
+- (NSArray *)targetLists:(NSString *)identifier {
+    NSArray *lists = identifier ? @[[self list:identifier]] : [self rawLists];
+    return [lists filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id list, NSDictionary *bindings) {
+        return !B(list, "isGroup");
+    }]];
+}
 - (id)account { return Required(O(Fetch(_store, "fetchDefaultListWithError:"), "account"), @"Default account"); }
 - (id)reminderObjectID:(NSString *)identifier {
-    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+    NSUUID *uuid = ParseUUID(identifier);
     if (!uuid) Refuse(RNErrorInvalidInput, @"Invalid reminder UUID");
     return Required(O1(C(@"REMReminder"), "objectIDWithUUID:", uuid), @"Reminder object ID");
 }
@@ -265,7 +303,7 @@ static NSDictionary *ColorValue(id value) {
     for (NSUInteger index = 0; index < missing.count; index++) {
         id value = values[objectIDs[index]];
         if (value && !SameID(ObjectID(value), missing[index])) Refuse(RNErrorBackend, @"Reminder identity mismatch");
-        cache[missing[index]] = value ?: NSNull.null;
+        CacheValue(cache, missing[index], value);
     }
 }
 - (id)rawReminder:(NSString *)identifier concealed:(BOOL)concealed {
@@ -306,22 +344,21 @@ static NSDictionary *ColorValue(id value) {
         id section = sections[index];
         NSMutableDictionary *value = [@{@"id": Required(ObjectID(section), @"Section ID"),
             @"name": Required(O(section, "displayName"), @"Section name"), @"listID": ObjectID(list)} mutableCopy];
-        if (index > 0) value[@"position"] = @{@"id": ObjectID(sections[index - 1]), @"after": @YES};
-        else if (sections.count > 1) value[@"position"] = @{@"id": ObjectID(sections[1]), @"after": @NO};
+        NSUInteger neighbor = index > 0 ? index - 1 : 1;
+        if (neighbor < sections.count) value[@"position"] = @{@"id": ObjectID(sections[neighbor]), @"after": @(index > 0)};
         [result addObject:value];
     }
     return result;
 }
 - (NSArray *)sharees:(id)list {
-    NSMutableArray *values = [NSMutableArray array];
     id context = O(list, "shareeContext");
-    if (!context) return values; // An unshared list legitimately has no sharee context.
-    for (id sharee in Required(O(context, "sharees"), @"Shared-list members")) {
+    if (!context) return @[]; // An unshared list legitimately has no sharee context.
+    return Map(Required(O(context, "sharees"), @"Shared-list members"), ^id(id sharee) {
         NSString *name = O(sharee, "formattedName") ?: O(sharee, "displayName") ?: O(sharee, "address") ?: @"";
         NSString *me = O(O(list, "storage"), "currentUserShareParticipantID");
-        [values addObject:@{@"id": ObjectID(sharee), @"name": name, @"status": @(I(sharee, "status")), @"me": @(SameID(ObjectID(sharee), me))}];
-    }
-    return values;
+        NSString *identifier = ObjectID(sharee);
+        return @{@"id": identifier, @"name": name, @"status": @(I(sharee, "status")), @"me": @(SameID(identifier, me))};
+    });
 }
 - (NSDictionary *)listValue:(id)list {
     NSMutableDictionary *result = [@{
@@ -330,33 +367,29 @@ static NSDictionary *ColorValue(id value) {
         @"groceries": @(B(O(list, "storage"), "shouldCategorizeGroceryItems")),
         @"members": [self sharees:list]
     } mutableCopy];
-    id parent = O(list, "parentList");
-    Put(result, @"groupID", parent ? ObjectID(parent) : nil);
+    Put(result, @"groupID", ID(OptionalObject(O(list, "parentList"), "objectID")));
     Put(result, @"color", ColorValue(O(list, "color")));
     Put(result, @"icon", O(list, "badgeEmblem"));
     Put(result, @"sorting", O(O(list, "storage"), "sortingStyle"));
     return result;
 }
+- (NSArray *)guardedRows:(NSArray *(^)(void))fetch project:(id (^)(id))project error:(NSError **)error {
+    return [self guard:^id { return Map(fetch(), project); } error:error];
+}
 - (NSArray *)listsWithError:(NSError **)error {
-    return [self guard:^id {
-        NSMutableArray *result = [NSMutableArray array];
-        for (id list in [self rawLists]) if (!B(list, "isGroup")) [result addObject:[self listValue:list]];
-        return result;
-    } error:error];
+    return [self guardedRows:^NSArray *{ return [self targetLists:nil]; }
+        project:^id(id list) { return [self listValue:list]; } error:error];
 }
 - (NSArray *)sectionsInList:(NSString *)listID error:(NSError **)error {
     return [self guard:^id {
         NSMutableArray *result = [NSMutableArray array];
-        for (id list in listID ? @[[self list:listID]] : [self rawLists])
-            if (!B(list, "isGroup")) [result addObjectsFromArray:[self sectionValues:list]];
+        for (id list in [self targetLists:listID]) [result addObjectsFromArray:[self sectionValues:list]];
         return result;
     } error:error];
 }
 - (NSArray *)groupsWithError:(NSError **)error {
-    return [self guard:^id {
-        NSMutableArray *result = [NSMutableArray array];
-        for (id group in [self rawGroups]) [result addObject:@{@"id": ObjectID(group), @"name": Required(O(O(group, "storage"), "name"), @"Group name")}];
-        return result;
+    return [self guardedRows:^NSArray *{ return [self rawGroups]; } project:^id(id group) {
+        return @{@"id": ObjectID(group), @"name": Required(O(O(group, "storage"), "name"), @"Group name")};
     } error:error];
 }
 - (id)invoke:(NSString *)className parameters:(NSDictionary *)parameters storages:(NSDictionary *)storages {
@@ -389,10 +422,9 @@ static NSDictionary *ColorValue(id value) {
     return [NSSet setWithArray:UUIDs(rows, @"uuid")];
 }
 - (BOOL)validateTag:(NSString *)name error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         if (![self hashtagIDsForNames:@[name]].count) Refuse(RNErrorNotFound, @"Native tag not found");
-        return @YES;
-    } error:error] != nil;
+    } error:error];
 }
 - (NSArray *)tagCountsWithError:(NSError **)error {
     return [self guard:^id {
@@ -401,33 +433,29 @@ static NSDictionary *ColorValue(id value) {
         NSMutableDictionary *selection = [NSMutableDictionary dictionary];
         NSMutableSet *allIDs = [NSMutableSet set];
         for (id label in labels) {
-            NSString *name = [label isKindOfClass:NSDictionary.class] ? label[@"name"] : nil;
+            NSString *name = DictionaryValue(label, @"name");
             if (![name isKindOfClass:NSString.class]) Refuse(RNErrorBackend, @"Malformed native tag label");
             NSArray *ids = [self reminderIDsForTag:name];
             selection[name] = ids; [allIDs addObjectsFromArray:ids];
         }
         [self cacheReminders:allIDs.allObjects concealed:NO];
-        NSMutableArray *values = [NSMutableArray array];
-        for (NSString *name in [selection.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        return Map([selection.allKeys sortedArrayUsingSelector:@selector(compare:)], ^id(NSString *name) {
             NSUInteger open = 0;
             for (NSString *identifier in selection[name]) if (!B([self existingReminder:identifier], "isCompleted")) open++;
-            [values addObject:@{@"name": name, @"openCount": @(open), @"totalCount": @([selection[name] count])}];
-        }
-        return values;
+            return @{@"name": name, @"openCount": @(open), @"totalCount": @([selection[name] count])};
+        });
     } error:error];
 }
 - (BOOL)validateRecoveryForList:(NSString *)listID error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id account = Required(O([self list:listID], "account"), @"Recovery account");
         if (!B(O(account, "capabilities"), "supportsRecentlyDeletedList")) Refuse(RNErrorUnsupported, @"Target account does not support Recently Deleted");
-        return @YES;
-    } error:error] != nil;
+    } error:error];
 }
 - (BOOL)validateSmartListCreationWithError:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         if (!B(O([self account], "capabilities"), "supportsCustomSmartLists")) Refuse(RNErrorUnsupported, @"Default account does not support custom smart lists");
-        return @YES;
-    } error:error] != nil;
+    } error:error];
 }
 - (NSString *)defaultListWithError:(NSError **)error {
     return [self guard:^id { return ObjectID(Fetch(self->_store, "fetchDefaultListWithError:")); } error:error];
@@ -463,15 +491,10 @@ static NSDictionary *PlaceValue(id trigger) {
     if ([_sectionlessLists containsObject:ID(O(reminder, "listID"))]) return nil;
     NSError *error = nil;
     id section = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(_sectionView, Selector("fetchListSectionWithReminderID:error:"), O(reminder, "objectID"), &error);
-    if (error) {
-        // ReminderKit reports an ordinary unsectioned reminder as this error.
-        if (!section && [error.domain isEqualToString:@"com.apple.reminderkit"] && error.code == -3009) {
-            _sectionCache[identifier] = NSNull.null; return nil;
-        }
+    // ReminderKit reports an ordinary unsectioned reminder as this error.
+    if (error && (section || ![error.domain isEqualToString:@"com.apple.reminderkit"] || error.code != -3009))
         Refuse(RNErrorBackend, error.localizedDescription);
-    }
-    _sectionCache[identifier] = section ? ObjectID(section) : NSNull.null;
-    return Nullable(_sectionCache[identifier]);
+    return CacheValue(_sectionCache, identifier, section ? ObjectID(section) : nil);
 }
 - (NSDictionary *)positionForReminder:(id)reminder {
     NSString *listID = ID(O(reminder, "listID")), *current = ObjectID(reminder);
@@ -513,28 +536,46 @@ static NSDictionary *PlaceValue(id trigger) {
     }
     return positions[current];
 }
+static void RefuseImageRead(NSURL *url, NSError *error) {
+    NSError *posixError = [error.domain isEqualToString:NSPOSIXErrorDomain] ? error : error.userInfo[NSUnderlyingErrorKey];
+    NSInteger posix = [posixError isKindOfClass:NSError.class] && [posixError.domain isEqualToString:NSPOSIXErrorDomain] ? posixError.code : 0;
+    NSInteger cocoa = [error.domain isEqualToString:NSCocoaErrorDomain] ? error.code : 0;
+    NSString *diag = [NSString stringWithFormat:@"%@/%ld%@", error.domain ?: @"unknown", (long)error.code,
+        posix ? [NSString stringWithFormat:@", errno=%ld", (long)posix] : @""];
+    if (cocoa == NSFileReadNoPermissionError || posix == EPERM || posix == EACCES) {
+        NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+        NSString *target = [bundlePath.pathExtension isEqualToString:@"app"] ? bundlePath : (NSProcessInfo.processInfo.arguments.firstObject ?: bundlePath);
+        Refuse(RNErrorPermission, [NSString stringWithFormat:
+            @"Explicit image byte read denied by macOS Full Disk Access on the Reminders group container (%@). "
+            "Because the worker disclaims caller TCC responsibility, Reminders access and Terminal Full Disk Access do not grant read access here. "
+            "Grant Full Disk Access to %@ in System Settings > Privacy & Security > Full Disk Access "
+            "(run: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles\"), then retry.", diag, target]);
+    }
+    if (cocoa == NSFileReadNoSuchFileError || posix == ENOENT)
+        Refuse(RNErrorNotFound, [NSString stringWithFormat:@"Image attachment file '%@' is not present on local disk (%@); "
+            "it may not be downloaded from iCloud yet. Open Reminders to download the attachment, then retry.", url.lastPathComponent ?: @"attachment", diag]);
+    NativeResult(nil, error, @"Read native image attachment");
+}
+- (NSData *)readImageAtURL:(NSURL *)url error:(NSError **)error {
+    return [NSData dataWithContentsOfURL:url options:0 error:error];
+}
 - (NSDictionary *)reminderValue:(id)reminder concealed:(BOOL)concealed imageBytes:(BOOL)imageBytes {
     NSMutableDictionary *result = [@{@"id": ObjectID(reminder), @"title": Required(O(reminder, "titleAsString"), @"Reminder title"),
         @"completed": @(B(reminder, "isCompleted")), @"flagged": @(I(reminder, "flagged")), @"priority": @(I(reminder, "priority"))} mutableCopy];
     Put(result, @"listID", ID(O(reminder, "listID")));
     Put(result, @"parentID", ID(O(reminder, "parentReminderID")));
-    NSMutableArray *children = [NSMutableArray array];
     id subtaskContext = O(reminder, "subtaskContext");
     // A subtask has no subtask context. A top-level object's child fetch must
     // succeed; failure is never confused with an empty child collection.
-    if (subtaskContext) {
-        NSArray *objects = concealed
-            ? Fetch1(subtaskContext, "fetchRemindersWithFetchOptions:error:", O(C(@"REMReminderFetchOptions"), "fetchOptionsIncludingConcealed"))
-            : Fetch(subtaskContext, "fetchRemindersWithError:");
-        for (id child in objects) [children addObject:Required(ObjectID(child), @"Child reminder ID")];
-    }
-    result[@"childIDs"] = children;
+    NSArray *children = !subtaskContext ? @[] : concealed
+        ? Fetch1(subtaskContext, "fetchRemindersWithFetchOptions:error:", O(C(@"REMReminderFetchOptions"), "fetchOptionsIncludingConcealed"))
+        : Fetch(subtaskContext, "fetchRemindersWithError:");
+    result[@"childIDs"] = ObjectIDs(children, @"Child reminder ID");
     if (concealed) return result;
     for (NSString *key in @[@"notesAsString", @"dueDateComponents", @"startDateComponents", @"completionDate", @"creationDate", @"lastModifiedDate"])
         Put(result, key, O(reminder, key.UTF8String));
     result[@"urgent"] = @(B(reminder, "isUrgentStateEnabledForCurrentUser"));
-    NSMutableArray *tags = [NSMutableArray array];
-    for (id tag in O(reminder, "hashtags") ?: @[]) [tags addObject:Required(O(tag, "name"), @"Tag name")];
+    NSArray *tags = Map(O(reminder, "hashtags"), ^id(id tag) { return Required(O(tag, "name"), @"Tag name"); });
     result[@"tags"] = [tags sortedArrayUsingSelector:@selector(compare:)];
     NSArray *rules = O(reminder, "recurrenceRules") ?: @[];
     if (rules.count > 1) Refuse(RNErrorUnsupported, @"Multiple native recurrence rules cannot be represented without loss");
@@ -555,38 +596,34 @@ static NSDictionary *PlaceValue(id trigger) {
     id contact = O(reminder, "contactHandles");
     if (contact) result[@"contact"] = @{@"phones": O(contact, "phones") ?: @[], @"emails": O(contact, "emails") ?: @[]};
     id attachments = O(reminder, "attachmentContext");
-    NSMutableArray *urls = [NSMutableArray array], *images = [NSMutableArray array];
-    if (attachments) {
-        for (id attachment in O(attachments, "urlAttachments") ?: @[]) [urls addObject:Required([O(attachment, "url") absoluteString], @"URL attachment")];
-        for (id image in O(attachments, "imageAttachments") ?: @[]) {
-            NSURL *url = Required(O(image, "fileURL"), @"Native image URL (image may not be downloaded)");
-            NSMutableDictionary *info = [@{@"id": ObjectID(image), @"type": Required(O(image, "uti"), @"Image content type"),
-                @"width": @(I(image, "width")), @"height": @(I(image, "height")), @"size": @(I(image, "fileSize")),
-                @"fileName": url.lastPathComponent, @"sourceURL": url} mutableCopy];
-            if (imageBytes) {
-                if ([info[@"size"] unsignedLongLongValue] > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
-                NSError *fileError = nil;
-                NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:&fileError];
-                NativeResult(bytes, fileError, @"Read native image attachment");
-                info[@"data"] = bytes; info[@"size"] = @(bytes.length);
-            }
-            [images addObject:info];
+    result[@"urls"] = Map(OptionalObject(attachments, "urlAttachments"), ^id(id attachment) {
+        return Required([O(attachment, "url") absoluteString], @"URL attachment");
+    });
+    result[@"images"] = Map(OptionalObject(attachments, "imageAttachments"), ^id(id image) {
+        NSURL *url = O(image, "fileURL");
+        if (!url) Refuse(imageBytes ? RNErrorNotFound : RNErrorBackend, imageBytes
+            ? @"Image attachment has no local file URL; it may not be downloaded from iCloud yet. Open Reminders to download it, then retry."
+            : @"Native image URL (image may not be downloaded) returned no value");
+        NSMutableDictionary *info = [@{@"id": ObjectID(image), @"type": Required(O(image, "uti"), @"Image content type"),
+            @"width": @(I(image, "width")), @"height": @(I(image, "height")), @"size": @(I(image, "fileSize")),
+            @"fileName": url.lastPathComponent, @"sourceURL": url} mutableCopy];
+        if (imageBytes) {
+            if ([info[@"size"] unsignedLongLongValue] > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
+            NSError *fileError = nil;
+            NSData *bytes = [self readImageAtURL:url error:&fileError];
+            if (!bytes) RefuseImageRead(url, fileError);
+            info[@"data"] = bytes;
+            info[@"size"] = @(bytes.length);
         }
-    }
-    result[@"urls"] = urls; result[@"images"] = images;
-    id assignments = O(reminder, "assignmentContext");
-    id assignment = assignments ? O(assignments, "currentAssignment") : nil;
-    if (assignment) Put(result, @"assigneeID", ID(O(assignment, "assigneeID")));
-    id earlyContext = O(reminder, "dueDateDeltaAlertContext");
-    NSMutableArray *early = [NSMutableArray array];
-    if (earlyContext) for (id alert in O(earlyContext, "dueDateDeltaAlerts") ?: @[]) {
+        return info;
+    });
+    id assignment = OptionalObject(O(reminder, "assignmentContext"), "currentAssignment");
+    Put(result, @"assigneeID", ID(OptionalObject(assignment, "assigneeID")));
+    result[@"early"] = Map(OptionalObject(O(reminder, "dueDateDeltaAlertContext"), "dueDateDeltaAlerts"), ^id(id alert) {
         id delta = Required(O(alert, "dueDateDelta"), @"Early reminder interval");
-        [early addObject:@[@(I(delta, "unit")), @(I(delta, "count"))]];
-    }
-    result[@"early"] = early;
-    // nil with no error means no section, not a failed fetch.
-    NSString *sectionID = [self sectionIDForReminder:reminder];
-    Put(result, @"sectionID", sectionID);
+        return @[@(I(delta, "unit")), @(I(delta, "count"))];
+    });
+    Put(result, @"sectionID", [self sectionIDForReminder:reminder]);
     Put(result, @"position", [self positionForReminder:reminder]);
     return result;
 }
@@ -602,27 +639,21 @@ static NSDictionary *PlaceValue(id trigger) {
 }
 - (NSArray *)valuesForReminderIDs:(NSArray<NSString *> *)identifiers {
     [self cacheReminders:identifiers concealed:NO];
-    NSMutableArray *objects = [NSMutableArray array], *values = [NSMutableArray array];
     NSMutableSet *listIDs = [NSMutableSet set];
-    for (NSString *identifier in identifiers) {
+    NSArray *objects = Map(identifiers, ^id(NSString *identifier) {
         id reminder = [self existingReminder:identifier];
-        [objects addObject:reminder];
         [listIDs addObject:Required(ID(O(reminder, "listID")), @"Reminder list")];
-    }
+        return reminder;
+    });
     for (NSString *listID in listIDs) if (![self rawSections:[self list:listID]].count) [_sectionlessLists addObject:listID];
-    for (id reminder in objects) [values addObject:[self reminderValue:reminder concealed:NO imageBytes:NO]];
-    return values;
+    return Map(objects, ^id(id reminder) { return [self reminderValue:reminder concealed:NO imageBytes:NO]; });
 }
 - (NSArray *)remindersInList:(NSString *)listID identifiers:(NSArray<NSString *> *)identifiers error:(NSError **)error {
     return [self guard:^id {
         if (identifiers) return [self valuesForReminderIDs:identifiers];
         NSMutableArray *values = [NSMutableArray array];
-        for (id list in listID ? @[[self list:listID]] : [self rawLists]) {
-            if (B(list, "isGroup")) continue;
-            NSMutableArray *ids = [NSMutableArray array];
-            for (id reminder in [self rawReminders:list]) [ids addObject:Required(ObjectID(reminder), @"Reminder ID")];
-            [values addObjectsFromArray:[self valuesForReminderIDs:ids]];
-        }
+        for (id list in [self targetLists:listID])
+            [values addObjectsFromArray:[self valuesForReminderIDs:ObjectIDs([self rawReminders:list], @"Reminder ID")]];
         return values;
     } error:error];
 }
@@ -634,9 +665,7 @@ static NSDictionary *PlaceValue(id trigger) {
             Selector("fetchRemindersMatchingPredicateDescriptor:sortDescriptors:options:error:"), predicate, @[],
             O(C(@"REMReminderFetchOptions"), "defaultFetchOptions"), &failure);
         NativeResult(rows, failure, @"Fetch reminders matching title");
-        NSMutableArray *ids = [NSMutableArray array];
-        for (id reminder in rows) [ids addObject:Required(ObjectID(reminder), @"Title match ID")];
-        return [self valuesForReminderIDs:ids];
+        return [self valuesForReminderIDs:ObjectIDs(rows, @"Title match ID")];
     } error:error];
 }
 // Native search owns the ordered page. Hydrate that page in one batch: search
@@ -650,18 +679,13 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (NSArray *)smartListsWithError:(NSError **)error {
-    return [self guard:^id {
-        NSMutableArray *values = [NSMutableArray array];
-        for (id smart in [self rawSmartLists]) {
-            id context = Required(O(smart, "customContext"), @"Custom smart-list context");
-            NSMutableDictionary *value = [@{@"id": ObjectID(smart), @"name": Required(O(context, "name"), @"Smart-list name"),
-                @"filterData": Required(O(smart, "filterData"), @"Smart-list filter")} mutableCopy];
-            Put(value, @"color", ColorValue(O(context, "color")));
-            id badge = O(context, "badge");
-            if (badge) Put(value, @"icon", O(badge, "rawValue"));
-            [values addObject:value];
-        }
-        return values;
+    return [self guardedRows:^NSArray *{ return [self rawSmartLists]; } project:^id(id smart) {
+        id context = Required(O(smart, "customContext"), @"Custom smart-list context");
+        NSMutableDictionary *value = [@{@"id": ObjectID(smart), @"name": Required(O(context, "name"), @"Smart-list name"),
+            @"filterData": Required(O(smart, "filterData"), @"Smart-list filter")} mutableCopy];
+        Put(value, @"color", ColorValue(O(context, "color")));
+        Put(value, @"icon", OptionalObject(O(context, "badge"), "rawValue"));
+        return value;
     } error:error];
 }
 - (NSArray *)contentsOfSmartList:(NSString *)identifier includeCompleted:(BOOL)completed error:(NSError **)error {
@@ -674,26 +698,15 @@ static NSDictionary *PlaceValue(id trigger) {
         NSDictionary *storages = @{O(smart, "objectID"): Required(O(smart, "storage"), @"Smart-list storage"),
             O(account, "objectID"): Required(O(account, "storage"), @"Account storage")};
         NSDictionary *decoded = [self invoke:@"REMRemindersListDataView_CustomSmartListInvocation" parameters:parameters storages:storages];
-        NSArray *rows = [decoded[@"model"] isKindOfClass:NSDictionary.class] ? decoded[@"model"][@"reminders"] : nil;
-        if (![rows isKindOfClass:NSArray.class]) Refuse(RNErrorBackend, @"Native smart-list response has no reminder rows");
-        NSMutableArray *ids = [NSMutableArray array];
-        for (NSDictionary *row in rows) {
-            NSString *uuid = [row isKindOfClass:NSDictionary.class] && [row[@"objectID"] isKindOfClass:NSDictionary.class] ? row[@"objectID"][@"uuid"] : nil;
-            if (![uuid isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:uuid]) Refuse(RNErrorBackend, @"Malformed native smart-list row");
-            [ids addObject:uuid.uppercaseString];
-        }
-        return ids;
+        return UUIDRows(DictionaryValue(decoded[@"model"], @"reminders"), @"objectID", @"uuid");
     } error:error];
 }
 - (NSArray *)templatesWithError:(NSError **)error {
-    return [self guard:^id {
-        NSMutableArray *values = [NSMutableArray array];
-        for (id item in [self rawTemplates]) {
-            NSMutableDictionary *value = [@{@"id": ObjectID(item), @"name": Required(O(item, "name"), @"Template name")} mutableCopy];
-            Put(value, @"color", ColorValue(O(item, "color"))); Put(value, @"icon", O(item, "badgeEmblem"));
-            [values addObject:value];
-        }
-        return values;
+    return [self guardedRows:^NSArray *{ return [self rawTemplates]; } project:^id(id item) {
+        NSMutableDictionary *value = [@{@"id": ObjectID(item), @"name": Required(O(item, "name"), @"Template name")} mutableCopy];
+        Put(value, @"color", ColorValue(O(item, "color")));
+        Put(value, @"icon", O(item, "badgeEmblem"));
+        return value;
     } error:error];
 }
 
@@ -735,9 +748,7 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (BOOL)deleteList:(NSString *)identifier error:(NSError **)error {
-    return [self updating:^id { return [self list:identifier]; } selector:"updateList:" apply:^(id list, id change, id request) {
-        V(change, "removeFromParent");
-    } error:error];
+    return [self remove:^id { return [self list:identifier]; } updating:"updateList:" selector:"removeFromParent" error:error];
 }
 - (NSString *)createGroup:(NSString *)name error:(NSError **)error {
     return [self creating:^id(id request) {
@@ -750,9 +761,7 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (BOOL)deleteGroup:(NSString *)identifier error:(NSError **)error {
-    return [self updating:^id { return [self group:identifier]; } selector:"updateList:" apply:^(id group, id change, id request) {
-        V(change, "removeFromParent");
-    } error:error];
+    return [self remove:^id { return [self group:identifier]; } updating:"updateList:" selector:"removeFromParent" error:error];
 }
 - (NSString *)createSection:(NSString *)name list:(NSString *)listID error:(NSError **)error {
     return [self creating:^id(id request) {
@@ -760,7 +769,7 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (BOOL)updateSection:(NSString *)identifier list:(NSString *)listID changes:(NSDictionary *)changes error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id list = [self list:listID], section = [self section:identifier list:list], request = [self request];
         if (changes[@"name"]) V1(O1(request, "updateListSection:", section), "setDisplayName:", changes[@"name"]);
         NSDictionary *position = changes[@"position"];
@@ -775,13 +784,11 @@ static NSDictionary *PlaceValue(id trigger) {
             id context = O(O1(request, "updateList:", list), "sectionsContextChangeItem");
             V1(context, "setUnsavedSectionIDsOrdering:", order); SB(context, "setShouldUpdateSectionsOrdering:", YES);
         }
-        [self commit:request]; return @YES;
-    } error:error] != nil;
+        [self commit:request];
+    } error:error];
 }
 - (BOOL)deleteSection:(NSString *)identifier list:(NSString *)listID error:(NSError **)error {
-    return [self updating:^id { return [self section:identifier list:[self list:listID]]; } selector:"updateListSection:" apply:^(id section, id change, id request) {
-        V(change, "removeFromList");
-    } error:error];
+    return [self remove:^id { return [self section:identifier list:[self list:listID]]; } updating:"updateListSection:" selector:"removeFromList" error:error];
 }
 - (void)applySmart:(NSDictionary *)fields change:(id)change {
     id context = Required(O(change, "customContext"), @"Custom smart-list context");
@@ -828,9 +835,7 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (BOOL)deleteTemplate:(NSString *)identifier error:(NSError **)error {
-    return [self updating:^id { return [self find:identifier in:[self rawTemplates]]; } selector:"updateTemplate:" apply:^(id item, id change, id request) {
-        V(change, "removeFromParentAccount");
-    } error:error];
+    return [self remove:^id { return [self find:identifier in:[self rawTemplates]]; } updating:"updateTemplate:" selector:"removeFromParentAccount" error:error];
 }
 
 - (void)setSection:(id)sectionID change:(id)change list:(id)list request:(id)request {
@@ -858,6 +863,13 @@ static NSDictionary *PlaceValue(id trigger) {
         [spec[@"frequency"] integerValue], [spec[@"interval"] integerValue], weekdays.count ? weekdays : nil,
         [spec[@"daysOfTheMonth"] count] ? spec[@"daysOfTheMonth"] : nil, [spec[@"monthsOfTheYear"] count] ? spec[@"monthsOfTheYear"] : nil, nil, nil, nil, end), @"Add recurrence rule");
 }
+static void RemoveAlarms(id change, BOOL (^matches)(id)) {
+    for (id alarm in [O(change, "alarms") copy])
+        if (matches(O(alarm, "trigger"))) V1(change, "removeAlarm:", alarm);
+}
+static id SubtaskContext(id request, id parent) {
+    return O(O1(request, "updateReminder:", parent), "subtaskContext");
+}
 - (void)applyReminder:(NSDictionary *)fields change:(id)change list:(id)list request:(id)request {
     if (fields[@"title"]) V1(change, "setTitleAsString:", fields[@"title"]);
     if (fields[@"notes"]) V1(change, "setNotesAsString:", Nullable(fields[@"notes"]));
@@ -870,7 +882,7 @@ static NSDictionary *PlaceValue(id trigger) {
     if (fields[@"urgent"]) SB(O(change, "urgentAlarmContext"), "setIsUrgentStateEnabledForCurrentUser:", [fields[@"urgent"] boolValue]);
     if (fields[@"due"]) {
         // Only remove date triggers: changing a due date must not erase location alarms.
-        for (id alarm in [O(change, "alarms") copy] ?: @[]) if ([O(alarm, "trigger") isKindOfClass:C(@"REMAlarmDateTrigger")]) V1(change, "removeAlarm:", alarm);
+        RemoveAlarms(change, ^BOOL(id trigger) { return [trigger isKindOfClass:C(@"REMAlarmDateTrigger")]; });
         id due = Nullable(fields[@"due"]);
         V1(change, due ? "setDueDateComponentsWithAlarmsIfNeeded:" : "setDueDateComponents:", due);
     }
@@ -888,7 +900,7 @@ static NSDictionary *PlaceValue(id trigger) {
         if (parent && !SameID(ID(O(parent, "listID")), ObjectID(target))) Refuse(RNErrorInvalidInput, @"Parent must be in target list");
         if (parent && O(parent, "parentReminderID")) Refuse(RNErrorInvalidInput, @"Subtasks cannot contain subtasks");
         if (SameID(parentID, ObjectID(change))) Refuse(RNErrorInvalidInput, @"Self parenting is forbidden");
-        id container = parent ? O(O1(request, "updateReminder:", parent), "subtaskContext") : O1(request, "updateList:", target);
+        id container = parent ? SubtaskContext(request, parent) : O1(request, "updateList:", target);
         V1(container, "addReminderChangeItem:", change);
     }
     if (fields[@"sectionID"]) [self setSection:Nullable(fields[@"sectionID"]) change:change list:target request:request];
@@ -902,7 +914,7 @@ static NSDictionary *PlaceValue(id trigger) {
         }
     }
     if (fields[@"location"]) {
-        for (id alarm in [O(change, "alarms") copy] ?: @[]) if (PlaceValue(O(alarm, "trigger"))) V1(change, "removeAlarm:", alarm);
+        RemoveAlarms(change, ^BOOL(id trigger) { return PlaceValue(trigger) != nil; });
         NSDictionary *place = Nullable(fields[@"location"]);
         if (place) {
             id trigger;
@@ -960,7 +972,7 @@ static NSDictionary *PlaceValue(id trigger) {
         id neighbor = [self existingReminder:position[@"id"]];
         if (!SameID(ID(O(neighbor, "listID")), ObjectID(target)) || SameID(ObjectID(neighbor), ObjectID(change))) Refuse(RNErrorInvalidInput, @"Invalid reminder neighbor");
         id parentID = O(neighbor, "parentReminderID");
-        id container = parentID ? O(O1(request, "updateReminder:", [self existingReminder:ID(parentID)]), "subtaskContext") : O1(request, "updateList:", target);
+        id container = parentID ? SubtaskContext(request, [self existingReminder:ID(parentID)]) : O1(request, "updateList:", target);
         V2(container, [position[@"after"] boolValue] ? "insertReminderChangeItem:afterReminderChangeItem:" : "insertReminderChangeItem:beforeReminderChangeItem:", change, O1(request, "updateReminder:", neighbor));
     }
     if (fields[@"completed"]) {
@@ -977,7 +989,7 @@ static NSDictionary *PlaceValue(id trigger) {
     } error:error];
 }
 - (BOOL)updateReminder:(NSString *)identifier changes:(NSDictionary *)changes error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id reminder = [self existingReminder:identifier], list = [self list:ID(O(reminder, "listID"))], request = [self request];
         if (changes[@"listID"] && !SameID(changes[@"listID"], ObjectID(list))) {
             id context = O(reminder, "subtaskContext");
@@ -985,18 +997,18 @@ static NSDictionary *PlaceValue(id trigger) {
             if (children.count) Refuse(RNErrorInvalidInput, @"Cannot move a parent with children");
         }
         [self applyReminder:changes change:O1(request, "updateReminder:", reminder) list:list request:request];
-        [self commit:request]; return @YES;
-    } error:error] != nil;
+        [self commit:request];
+    } error:error];
 }
 - (BOOL)softDeleteReminders:(NSArray<NSString *> *)identifiers error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id request = [self request];
         for (NSString *identifier in identifiers) V(O1(request, "updateReminder:", [self existingReminder:identifier]), "removeFromList");
-        if (identifiers.count) [self commit:request]; return @YES;
-    } error:error] != nil;
+        if (identifiers.count) [self commit:request];
+    } error:error];
 }
 - (BOOL)restoreReminders:(NSArray<NSString *> *)identifiers toList:(NSString *)listID parentID:(NSString *)expectedParentID error:(NSError **)error {
-    return [self guard:^id {
+    return [self guardBool:^{
         id list = [self list:listID], request = [self request];
         if (!identifiers.count) Refuse(RNErrorInvalidInput, @"Restore requires a root ID");
         NSString *rootID = identifiers.firstObject;
@@ -1009,8 +1021,9 @@ static NSDictionary *PlaceValue(id trigger) {
         id parent = parentID ? [self existingReminder:parentID] : nil;
         if (parent && (!SameID(ID(O(parent, "listID")), listID) || O(parent, "parentReminderID") || identifiers.count > 1))
             Refuse(RNErrorInvalidInput, @"Restored subtask needs an active top-level parent in the target list and no children");
+        NSArray *childIDs = [identifiers subarrayWithRange:NSMakeRange(1, identifiers.count - 1)];
         NSMutableSet *seen = [NSMutableSet setWithObject:rootID.uppercaseString];
-        for (NSString *identifier in [identifiers subarrayWithRange:NSMakeRange(1, identifiers.count - 1)]) {
+        for (NSString *identifier in childIDs) {
             if ([seen containsObject:identifier.uppercaseString]) Refuse(RNErrorInvalidInput, @"Duplicate restore ID");
             [seen addObject:identifier.uppercaseString];
             // Deleted children can retain an obsolete listID and lose their visible
@@ -1022,41 +1035,28 @@ static NSDictionary *PlaceValue(id trigger) {
             V1(O1(request, "updateReminder:", child), "setListID:", O(list, "objectID"));
         }
         V1(O1(request, "updateList:", list), "undeleteRemindersWithoutUndoWithIDs:", @[[self reminderObjectID:rootID]]);
-        if (parent) V1(O(O1(request, "updateReminder:", parent), "subtaskContext"), "addReminderChangeItem:", O1(request, "updateReminder:", root));
+        if (parent) V1(SubtaskContext(request, parent), "addReminderChangeItem:", O1(request, "updateReminder:", root));
         [self commit:request];
         NSMutableSet *receipt = [NSMutableSet setWithArray:_lastSavedReminderIDs];
         _activeCache = [NSMutableDictionary dictionary];
         id repair = nil;
         id restoredRoot = [self existingReminder:rootID];
-        if (parentID) {
-            NSString *restoredParentID = ID(O(restoredRoot, "parentReminderID"));
-            if (restoredParentID) {
-                if (!SameID(restoredParentID, parentID)) Refuse(RNErrorBackend, @"Restored root belongs to a different parent");
-            } else {
-                // A deleted root can lose its parent pointer too. Journal evidence
-                // supplies the already validated active parent for conditional repair.
-                if (!repair) repair = [self request];
-                id restoredParent = [self existingReminder:parentID];
-                V1(O(O1(repair, "updateReminder:", restoredParent), "subtaskContext"), "addReminderChangeItem:", O1(repair, "updateReminder:", restoredRoot));
-            }
-        }
-        for (NSString *identifier in [identifiers subarrayWithRange:NSMakeRange(1, identifiers.count - 1)]) {
-            id child = [self existingReminder:identifier];
+        // Repair only missing links, in one follow-up save. A root with a parent
+        // was validated above to have no children, so the two cases are exclusive.
+        for (NSString *identifier in parentID ? @[rootID] : childIDs) {
+            id child = parentID ? restoredRoot : [self existingReminder:identifier];
             NSString *childParentID = ID(O(child, "parentReminderID"));
-            if (childParentID) {
-                if (!SameID(childParentID, rootID)) Refuse(RNErrorBackend, @"Restored child belongs to a different parent");
-                continue;
-            }
-            // Native recovery can leave a child top-level. Reparent only then,
-            // batching every missing link into one conditional follow-up save.
+            if (SameID(childParentID, parentID ?: rootID)) continue;
+            if (childParentID)
+                Refuse(RNErrorBackend, parentID ? @"Restored root belongs to a different parent" : @"Restored child belongs to a different parent");
             if (!repair) repair = [self request];
-            V1(O(O1(repair, "updateReminder:", restoredRoot), "subtaskContext"), "addReminderChangeItem:", O1(repair, "updateReminder:", child));
+            id restoredParent = parentID ? [self existingReminder:parentID] : restoredRoot;
+            V1(SubtaskContext(repair, restoredParent), "addReminderChangeItem:", O1(repair, "updateReminder:", child));
         }
         if (repair) [self commit:repair];
         [receipt addObjectsFromArray:_lastSavedReminderIDs];
         _lastSavedReminderIDs = [receipt.allObjects sortedArrayUsingSelector:@selector(compare:)];
-        return @YES;
-    } error:error] != nil;
+    } error:error];
 }
 - (NSArray<NSString *> *)replaceTag:(NSString *)name replacement:(NSString *)replacement error:(NSError **)error {
     return [self guard:^id {
