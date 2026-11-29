@@ -2,47 +2,43 @@
 
 [English](README.md) | 简体中文
 
-用 Swift 编写的 macOS 原生 Apple Reminders（提醒事项）命令行工具与本地 MCP Server，专为接入 AI Agent 设计。
+macOS 上的 Apple Reminders（提醒事项）命令行工具与本地 MCP Server，用 Swift 编写。
+
+苹果在 iOS 13 / macOS 10.15 重写提醒事项之后，一直没有把新功能放进公开的 `EventKit` 和 `AppleScript`。市面上基于公开接口的工具只能读写最基础的标题和时间，碰不了 `#标签`、子任务、分栏（Sections）、列表分组、智能列表、模板、生鲜购物清单（Groceries）或上下车触发。
+
+`reminder` 直接调用系统底层的 `ReminderKit` 框架（不直接读改私有 SQLite 文件），把这套完整能力同时暴露成 CLI 和 MCP，方便接进 Claude、Codex、Cursor 等工具里打理日常琐事，同步到 iPhone、Apple Watch 和 CarPlay：
+
+- 发张菜谱或报几个菜名，把缺的食材写进「生鲜购物清单」，到超市掏出 iPhone 自动按品类分区，也能直接指派给共享列表里的家人
+- 丢一张订阅截图或账单邮件，设好扣费前两天提醒并附上退订链接，或者配好换滤芯、猫驱虫这类周期提醒
+- 出门前按模板拉一份打包清单并分好栏，或者加一条明天连上车载蓝牙（上车）时带退货快递的提醒
+- 把平时对着手机/手表喊 Siri 攒下来的一堆杂乱待办归类打标、合并子任务、清掉过期项
+
+## 安装
+
+需要 Apple silicon 和 macOS 26 及以上系统。Homebrew 直接安装预编译包，不需要装 Xcode 或 Swift 工具链：
 
 ```sh
 brew install astrosheep-zero/tap/reminder
 reminder setup
 ```
 
-需要 Apple silicon 与 macOS 26+。Homebrew 直接安装预编译包，不需要装 Xcode、Swift 工具链或 Command Line Tools。
+安装过程不会自动运行程序或弹权限窗；首次使用前手动跑一次 `reminder setup` 授权访问提醒事项即可。
 
-## 能拿它干什么？
+## 接入方式
 
-平时在 Mac 上写代码或聊天时顺口跟手边的 AI 说句话，整理好的结果直接同步到 iPhone 锁屏、Apple Watch、CarPlay 和家庭共享清单里：
+### 命令行（Claude Code / Codex / Cursor 等）
 
-- **看菜谱直接生成买菜清单**：*「周末想做寿喜烧和葱油拌面，家里还有鸡蛋和酱油，把缺的食材带份量加进『买菜』生鲜清单，顺便把买牛奶指派给家属。」* —— 直接写入 Reminders 原生生鲜购物清单（去超市看手机会自动按生鲜品类分拣），支持共享列表成员指派。
-- **防忘续费扣款与周期性生活杂事**：*「刚开了个免费试用，12 月 12 号自动扣年费，帮我设个提前两天提醒并附上退订链接；再把换净水器滤芯（每半年）、猫驱虫（每月 15 号）设好循环提醒。」* —— 账单邮件或订单截图随手甩给 AI，省得自己点开 App 一层层翻日历和重复规则。
-- **出门打包与上下车 / 位置提醒**：*「下周五去东京玩四天，从『短途出行』模板拉一份新清单，按『证件电子』『洗护衣物』『出门前断电喂猫』分好栏；再加一条明天上车时提醒我拿玄关的退货快递。」* —— 原生支持模板实例化、列表内分栏（Sections），以及连上车载蓝牙（`gettingInCar`）或到达指定地点触发。
-- **清理攒了半年的 Siri 随手记坟场**：*「帮我扫一遍默认收件箱里那两百条陈年杂事：零散买东西的合并成子任务，按 `#跑腿`、`#账单`、`#想看` 打好标签，建个『周末顺手办』智能列表，明显过期的清掉并列给我看。」* —— 每次删除都会先在本地加锁记账，就算 AI 手滑删多了也能随时 `restore` 恢复。
-
-## 为什么不用 AppleScript / 快捷指令 / EventKit？
-
-- **支持现代版「提醒事项」的完整功能**：苹果自 2019 年重构 Reminders 后，一直没有把新特性开放给公开的 `EventKit` 和 `AppleScript`。基于公开接口的工具既读不到也改不了 `#标签`、子任务层级、列表内分栏（Sections）、列表分组文件夹（Groups）、智能列表（Smart Lists）、模板（Templates）、提前提醒（Early Alerts）、紧急标记（Urgent）、生鲜购物清单和上下车/地理围栏触发。`reminder` 直接调用系统原生 `ReminderKit` 框架，同时不绕过 `remindd` 去裸查底层私有 SQLite 表。
-- **专门针对大模型干活加了防呆护栏**：
-  - **后台零弹窗卡死**：只有你手动执行 `reminder setup` 时才会请求系统提醒事项授权；日常 CLI 和 MCP 调用全部跑在剥离了宿主权限的一次性隔离子进程里（`responsibility_spawnattrs_setdisclaim`），缺权限直接秒退 `exit 3`，绝不会弹出系统权限框把后台 Agent 挂死。
-  - **删前记账，随时反悔（`deleted` / `restore`）**：每次删除都会先加文件锁记录到 `~/Library/Application Support/RemindersCLI/deleted.json` 再执行。AI 删错东西随时可以用 `reminder restore` 原位捞回；工具故意不提供永久清空命令，也绝不触碰系统全局的「最近删除」。
-  - **防静默覆盖与防盲目重试**：修改操作要求携带乐观锁 `version`；如果子进程在进入写入阶段后超时或异常退出，会明确返回 `outcomeUnknown`（`exit 5`），提醒 Agent 先查当前状态而不是无脑重发建出一堆重复项。遇到包含未知系统过滤规则的智能列表会自动保持只读，绝不写坏原有配置。
-
-## 接入你的 AI（两种方式）
-
-### 方式一：给终端 / 编码类 Agent 用（Claude Code、Codex、Cursor、Pi 等）—— 零 MCP 上下文损耗
-
-不需要挂常驻 MCP 把 35 个工具的 Schema 每轮对话都塞进上下文烧 Token。装好后直接在你的 `CLAUDE.md`、`AGENTS.md` 或 Skill 里加三行说明，Agent 用到哪个命令会自己按需查 Schema：
+如果 Agent 本身能跑命令，不需要挂 MCP（省得每轮对话都把 35 个工具的 Schema 塞进上下文）。在 `CLAUDE.md`、`AGENTS.md` 或对应配置里加几句说明，Agent 用到时自己查 `--help --json` 即可：
 
 ```markdown
-使用 `/opt/homebrew/bin/reminder`（加 `--json`）读取、创建和整理 Apple Reminders。
-先跑 `reminder --help` 查看命令列表；调用不熟悉的命令前跑 `reminder <cmd> --help --json` 查看精确的 `inputSchema`。
-如果写操作返回退出码 `5`（`outcomeUnknown`），必须先检查当前状态，禁止盲目重试。
+使用 `/opt/homebrew/bin/reminder`（带 `--json`）读写和整理 Apple Reminders。
+先跑 `reminder --help` 看命令列表；用具体命令前跑 `reminder <cmd> --help --json` 查看它的 `inputSchema`。
+如果写操作退出码为 `5`（`outcomeUnknown`），先查当前状态，不要直接重试。
 ```
 
-### 方式二：给桌面聊天客户端用（Claude Desktop 等）—— 本地 MCP Server
+### MCP Server（Claude Desktop 等）
 
-同一个二进制内置了基于官方 `modelcontextprotocol/swift-sdk` 的 `stdio` MCP Server，暴露完全相同的 35 个强类型工具：
+同一个二进制加 `mcp` 参数即可作为 `stdio` MCP Server 运行（基于官方 `modelcontextprotocol/swift-sdk`），提供同样的 35 个工具：
 
 ```json
 {
@@ -55,47 +51,43 @@ reminder setup
 }
 ```
 
-首次使用前请先在终端跑一次 `reminder setup` 完成系统授权（`reminder mcp` 启动时绝不主动弹窗）。
+## 设计细节
 
-## 支持的能力范围
+把真实的个人待办交给大模型改写有几个常见坑，这里在运行时层面做了限制：
 
-CLI 与 MCP 底层共用同一套 Schema 与校验逻辑，共 35 个操作：
+1. 不在后台弹窗卡死进程。只有 `reminder setup` 会触发系统授权弹窗；普通命令和 `reminder mcp` 跑在剥离了调用方权限的独立子进程（`responsibility_spawnattrs_setdisclaim`）里，缺权限直接返回退出码 `3`。
+2. 删前记账，可恢复。删除前会先加文件锁写入本地 `~/Library/Application Support/RemindersCLI/deleted.json`，误删可随时用 `reminder restore` 恢复。不提供永久清空命令，也不碰系统自带的「最近删除」。
+3. 版本校验与不确定状态。修改提醒事项需要传入当前 `version` 防覆盖；如果写入中途超时或崩溃，返回 `outcomeUnknown`（退出码 `5`），避免客户端盲目重试建出重复项。包含未知系统过滤条件的高级智能列表只读，拒绝修改以防写坏配置。
 
-- **单条提醒与字段**：原生多条件检索与分页（按文本、列表、完成状态、`#标签`、智能列表查询）；新建、稀疏修改、完成/取消完成、软删除与恢复；支持备注、URL、优先级、旗标、紧急标记、不因时区漂移的自然日/本地时间、提前提醒、循环规则、父子任务、分栏归属与排序、位置/上下车触发、联系人消息触发、共享列表成员指派、图片附件。
-- **列表与组织结构**：列表管理（新建、改名、颜色与图标、置顶、生鲜购物清单模式、排序方式、顺序调整、清理已完成项、删除）、文件夹分组（Groups）、列表内分栏（Sections，单次保存完成改名与移位）、全局标签（统计、改名/合并、移除）。
-- **智能列表与模板**：读取智能列表匹配项、按过滤规则原生创建和稀疏修改智能列表、将列表保存为模板、从模板生成新列表。
-- **状态自检**：`reminder doctor --json` 在不弹窗的前提下检查签名、权限状态与存储读取探针。
-
-## 为什么 CLI 参数是严格 JSON？（给 Agent 用的传输协议）
-
-`reminder` 的命令行不是给人类手敲 `--due "下周五"` 这种模糊语法糖设计的，而是专门给 Agent 零歧义调用的结构化接口：CLI 和 MCP 共用完全一致的强类型 JSON 结构（日期保留日历字面分量不乱转 UTC，修改明确区分 `set` 与 `clear`），Agent 在本地敲 `--help --json` 就能直接拿到该命令的精确 JSON Schema：
+另外，CLI 参数统一使用严格 JSON（例如 `--fields-json`、`--set-json`），没有做 `--due tomorrow` 这类自然语言缩写。自然语言解析本来就是模型干的事，CLI 只负责和 MCP 共用同一套无歧义 Schema：
 
 ```sh
 reminder --version --json
 reminder --help
 reminder add --help --json
-reminder sections edit --help --json
 reminder doctor --json
 ```
 
-退出码固定且可预期：`0` 成功，`1` 参数错误（`invalidInput`），`2` 未找到 / 重名歧义 / 版本冲突，`3` 权限或沙盒拒绝，`4` 当前系统不支持（`unsupported`），`5` 结果未决（`outcomeUnknown`），`6` 底层或 IO 错误。完整字段结构与工具清单见 [docs/facade-api.md](docs/facade-api.md)。
+## 支持范围与限制
 
-## 已知限制与说明
+支持全部 35 个读写操作：提醒事项查询与分页、子任务、备注/URL、优先级/旗标/紧急、自然日与本地时间、提前提醒、循环规则、地理围栏与上下车触发、联系人触发、共享指派、图片附件；以及列表、列表分组、分栏（Sections）、标签、智能列表、列表模板的增删改查。详见 [docs/coverage.md](docs/coverage.md) 与 [docs/facade-api.md](docs/facade-api.md)。
 
-- **macOS 26+ 与私有框架依赖**：仅支持 Apple silicon 上的 macOS 26 及以上版本。由于依赖系统私有 `ReminderKit`，若跨系统版本遇到未开放的能力会明确返回 `unsupported`，不会伪造空成功。
-- **Ad-hoc 签名**：Homebrew 预编译包使用 ad-hoc 签名（未做 Apple Developer ID 公证），大版本升级后可能需要重新执行一次 `reminder setup`。通过 `brew install` 安装不会附带浏览器隔离标记；如果用浏览器手动下载 `.tar.gz`，首次运行可能需要在「系统设置 > 隐私与安全性」里放行。
-- **导出附件原图字节（`reminder image`）**：日常读写提醒、添加或移除图片附件只需要「提醒事项」权限。只有调用 `reminder image` 读取原图文件字节时，才需要给 `/opt/homebrew/opt/reminder/libexec/Reminder.app` 开启「完全磁盘访问权限」（Full Disk Access，未开启时报错会直接附带设置跳转命令）。
-- **本地保存与 iCloud 同步**：命令返回成功代表本机提醒事项服务已保存，不代表另一台 iCloud 设备已完成远端同步。
+需要注意的限制：
 
-## 详细文档
+- 依赖私有 `ReminderKit`，仅支持 Apple silicon + macOS 26+。不同系统版本或账号不支持的字段会明确报错 `unsupported`，不会静默忽略。
+- 预编译包使用 ad-hoc 签名（未公证），升级版本后可能需要重新跑一次 `reminder setup`；若用浏览器直接下载 `.tar.gz` 需在「系统设置 > 隐私与安全性」放行（走 `brew install` 无此问题）。
+- 普通读写和增删图片附件只需「提醒事项」权限；只有用 `reminder image` 导出原图字节时，才需要给 `/opt/homebrew/opt/reminder/libexec/Reminder.app` 开完全磁盘访问权限（报错信息里附有跳转命令）。
+- 命令返回成功只代表本机已保存，不代表 iCloud 已同步到其他设备。
 
-- [安装方式、源码编译与 MCP 配置](docs/install.md)
-- [共享 Facade、JSON Schema 与 MCP 接口规范](docs/facade-api.md)
-- [支持特性清单与安全拒绝边界](docs/coverage.md)
-- [整体架构与子进程权限隔离](ARCHITECTURE.md)
+## 文档
 
-## 致谢与开源协议
+- [安装与源码编译](docs/install.md)
+- [CLI / MCP 接口与 JSON Schema](docs/facade-api.md)
+- [功能范围与边界说明](docs/coverage.md)
+- [架构设计](ARCHITECTURE.md)
 
-架构与私有 API 调研参考了 [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) 与 [viticci/remctl](https://github.com/viticci/remctl)（仅作只读调研取证，未复制或内置其代码）。MCP 服务端基于官方 [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk) 构建。
+## 致谢与协议
 
-本项目采用 [MIT License](LICENSE) 开源；第三方依赖各自保留其原有协议。
+前期私有 API 与架构调研参考了 [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) 和 [viticci/remctl](https://github.com/viticci/remctl)（仅作只读参考，未复制代码）。MCP 基于 [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk)。
+
+[MIT License](LICENSE)
