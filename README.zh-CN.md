@@ -15,25 +15,22 @@
 
 ## 安装
 
-环境要求：Apple silicon，macOS 26+。
-
 ```sh
 brew install astrosheep-zero/tap/reminder
 reminder setup
+reminder lists
 ```
 
-首次运行 `reminder setup` 会请求系统「提醒事项」授权。
+首次运行 `reminder setup` 会请求系统「提醒事项」授权，跑一下 `reminder lists` 能看到自己的列表即配置完成。
 
 ## 接入方式
 
 ### CLI（Claude Code / Codex / Cursor 等）
 
-Agent 可通过 `reminder <cmd> --help --json` 按需读取单个命令的 `inputSchema`，省去常驻加载 35 个 MCP 工具的上下文开销。可放进 `CLAUDE.md` 或 `AGENTS.md`：
+在 `CLAUDE.md` 或 `AGENTS.md` 里加一句即可，Agent 会按需查看子命令用法：
 
 ```markdown
-使用 `/opt/homebrew/bin/reminder`（加 `--json`）管理 Apple Reminders。
-先跑 `reminder --help` 查看命令列表；调用前用 `reminder <cmd> --help --json` 查看参数 `inputSchema`。
-退出码为 `5`（`outcomeUnknown`）时先查当前状态，不要盲目重试。
+使用 `/opt/homebrew/bin/reminder` 管理 Apple Reminders，调用前先运行 `reminder --help` 查看用法。
 ```
 
 ### MCP Server（Claude Desktop 等）
@@ -49,18 +46,11 @@ Agent 可通过 `reminder <cmd> --help --json` 按需读取单个命令的 `inpu
 }
 ```
 
-## 设计细节
+## 说明
 
-- 权限隔离：仅 `reminder setup` 会请求授权；日常调用均在隔离子进程（`responsibility_spawnattrs_setdisclaim`）中执行，未授权直接退出（`exit 3`），避免后台卡在系统弹窗。
-- 误删恢复：删除前先写入本地 `~/Library/Application Support/RemindersCLI/deleted.json`，可用 `reminder restore` 恢复。
-- 并发保护：修改需校验 `version`；写入中途超时或异常退出时返回 `outcomeUnknown`（`exit 5`），避免重复写入。
-- 结构化参数：CLI 与 MCP 共用同一套严格 JSON Schema（`--fields-json`、`--set-json`），自然语言交由模型解析。
-
-## 限制
-
-- 依赖私有 `ReminderKit` 框架（Apple silicon，macOS 26+），系统升级可能影响部分接口。
-- 预编译包为 ad-hoc 签名，版本升级后可能需要重跑一次 `reminder setup`。
-- 仅导出原图字节（`reminder image`）需给 `/opt/homebrew/opt/reminder/libexec/Reminder.app` 开启完全磁盘访问权限；其余操作只需提醒事项权限。
+- 只需要系统的「提醒事项」（Reminders）访问权限，不需要 Full Disk Access 或 root（仅 `reminder image` 导出附件原图文件时需额外授权）。
+- 预编译包使用 ad-hoc 签名（未公证），`brew upgrade` 升级版本后如提示无权限，重新运行一次 `reminder setup` 即可。
+- 需要 Apple silicon 与 macOS 26+（基于系统私有 `ReminderKit` 框架，系统大版本更新可能影响兼容性）。
 
 ## 文档
 

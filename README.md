@@ -15,25 +15,22 @@ Hook it into your agent harness (or just tell your AI to run `reminder --help`) 
 
 ## Install
 
-Requires Apple silicon and macOS 26+:
-
 ```sh
 brew install astrosheep-zero/tap/reminder
 reminder setup
+reminder lists
 ```
 
-`reminder setup` requests macOS Reminders permission on first use.
+`reminder setup` requests macOS Reminders access on first use; run `reminder lists` to verify it can read your lists.
 
 ## Usage
 
 ### CLI (Claude Code, Codex, Cursor, etc.)
 
-Agents can inspect individual command schemas on demand via `reminder <cmd> --help --json` instead of loading all 35 MCP tool schemas into context every turn. Add to `CLAUDE.md` or `AGENTS.md`:
+Add a line to `CLAUDE.md` or `AGENTS.md` and let the agent inspect subcommands on demand:
 
 ```markdown
-Use `/opt/homebrew/bin/reminder` with `--json` to manage Apple Reminders.
-Run `reminder --help` to list commands, and `reminder <cmd> --help --json` to inspect `inputSchema` before calling a command.
-If a write exits `5` (`outcomeUnknown`), check current state before retrying.
+Use `/opt/homebrew/bin/reminder` to manage Apple Reminders; run `reminder --help` first to see available commands and usage.
 ```
 
 ### MCP Server (Claude Desktop, etc.)
@@ -49,18 +46,11 @@ If a write exits `5` (`outcomeUnknown`), check current state before retrying.
 }
 ```
 
-## Design Notes
+## Notes
 
-- Isolated permissions: Only `reminder setup` prompts macOS TCC. Normal calls run in one-shot isolated workers (`responsibility_spawnattrs_setdisclaim`) and exit `3` immediately if unauthorized, avoiding background dialog hangs.
-- Reversible deletes: Deleted reminders are logged first to `~/Library/Application Support/RemindersCLI/deleted.json` and can be restored via `reminder restore`.
-- Concurrency safety: Edits check a `version` token; mid-write timeouts or crashes exit `5` (`outcomeUnknown`) to prevent blind duplicate retries.
-- Typed JSON wire format: CLI and MCP share one strict JSON schema (`--fields-json`, `--set-json`), leaving natural-language parsing to the model.
-
-## Limitations
-
-- Uses private `ReminderKit` APIs (Apple silicon, macOS 26+); macOS updates may affect compatibility.
-- Prebuilt Homebrew binaries use ad-hoc signing, so upgrading may require running `reminder setup` again.
-- Exporting raw attachment bytes (`reminder image`) requires Full Disk Access on `/opt/homebrew/opt/reminder/libexec/Reminder.app`; all other operations only need Reminders access.
+- Only requires macOS Reminders access — no Full Disk Access or root needed (Full Disk Access on `Reminder.app` is only needed if exporting raw attachment files via `reminder image`).
+- Prebuilt Homebrew binaries use ad-hoc signing (not notarized); if an upgrade resets permission, run `reminder setup` again.
+- Requires Apple silicon and macOS 26+ (built on macOS's private `ReminderKit` framework, which may change across OS updates).
 
 ## Docs
 
