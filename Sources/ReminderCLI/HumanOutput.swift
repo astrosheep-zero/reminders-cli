@@ -1,3 +1,4 @@
+import Foundation
 import ReminderCore
 
 extension OutputEnvelope {
@@ -16,10 +17,10 @@ private extension ResultDTO {
         case .help: return [help ?? ""]
         case .version: return [version ?? ""]
         case .image: return ["Image: \(fileName ?? "?") (\(contentType ?? "?")), \(byteCount ?? 0) bytes → \(savedPath ?? "JSON")"]
-        case .reminders: return try rows(reminders?.map(Self.reminder))
+        case .reminders: return try rows(reminders?.flatMap(Self.reminder))
         case .mutation:
             guard let mutation else { return [] }
-            return try ["Changed \(mutation.count) record(s)."] + mutation.affectedIDs + mutation.reminders.map(Self.reminder) + mutation.lists.map(Self.list)
+            return try ["Changed \(mutation.count) record(s)."] + mutation.affectedIDs + mutation.reminders.flatMap(Self.reminder) + mutation.lists.map(Self.list)
         case .deleted:
             return ["Deletion history: toolOnly (not system Recently Deleted)"] + rows(entries?.map {
                 "\($0.id)  \($0.title)  [\($0.state.rawValue)]  list=\($0.listID)"
@@ -46,13 +47,34 @@ private extension ResultDTO {
         }
     }
     func rows(_ values: [String]?) -> [String] { values.flatMap { $0.isEmpty ? nil : $0 } ?? ["No records."] }
-    static func reminder(_ item: Reminder) throws -> String {
-        let f = item.fields
-        let due = f.due.map { "  due=\($0.iso8601)" } ?? "", start = f.start.map { "  start=\($0.iso8601)" } ?? ""
-        return "\(item.id)  \(f.completed ? "[x]" : "[ ]") \(f.title)\(due)\(start)  list=\(f.listID)  version=\(try item.version())"
+    static func reminder(_ item: Reminder) throws -> [String] {
+        let summary = ["\(item.id)  \(item.completed ? "[x]" : "[ ]") \(item.title)", item.due.map { "due=\($0.iso8601)" },
+            item.start.map { "start=\($0.iso8601)" }, item.priority == .none ? nil : "!\(item.priority.rawValue)",
+            item.flagged ? "[flagged]" : nil, item.urgent ? "[urgent]" : nil,
+            item.tags.isEmpty ? nil : item.tags.map { "#" + $0 }.joined(separator: ","),
+            "list=\(item.listID)", "version=\(try item.version())"].compactMap { $0 }.joined(separator: "  ")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        func render(_ value: (any Encodable)?) throws -> String? {
+            try value.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+        }
+        let details: [(String, String?)] = try [
+            ("notes", item.notes), ("url", item.url), ("recurrence", render(item.recurrence)),
+            ("alerts", item.alerts.isEmpty ? nil : item.alerts.map { "\($0.before) \($0.unit.rawValue) before" }.joined(separator: ", ")),
+            ("location", render(item.location)), ("contact", render(item.contact)),
+            ("parentID", item.parentID), ("sectionID", item.sectionID), ("assigneeID", item.assigneeID), ("position", render(item.position)),
+            ("images", item.images.isEmpty ? nil : render(item.images)), ("childIDs", item.childIDs.joined(separator: ", ")),
+            ("creationDate", item.creationDate?.ISO8601Format()), ("lastModifiedDate", item.lastModifiedDate?.ISO8601Format()),
+            ("completionDate", item.completionDate?.ISO8601Format())]
+        return [summary] + details.compactMap { name, value in
+            guard let value, !value.isEmpty else { return nil }
+            return "  \(name): " + value.replacingOccurrences(of: "\n", with: "\n    ")
+        }
     }
     static func list(_ list: ReminderList) -> String {
         let members = list.members.map { "\($0.name)(\($0.id))" }.joined(separator: ",")
-        return "\(list.id)  \(list.fields.name)" + (list.isDefault ? "  [default]" : "") + (members.isEmpty ? "" : "  members=" + members)
+        return ["\(list.id)  \(list.name)", list.isDefault ? "[default]" : nil, list.pinned ? "[pinned]" : nil,
+            list.groupID.map { "group=\($0)" }, list.color.map { "color=\($0)" }, list.icon.map { "icon=\($0)" },
+            members.isEmpty ? nil : "members=\(members)"].compactMap { $0 }.joined(separator: "  ")
     }
 }

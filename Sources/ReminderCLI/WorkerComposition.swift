@@ -28,8 +28,7 @@ struct WorkerComposition {
             }
             for (index, command) in commands.enumerated() {
                 itemMutated = false
-                let execution = engine.execute(command)
-                let item = BatchItemResult(index: index, execution: execution, mutated: itemMutated)
+                let item = BatchItemResult(index: index, execution: engine.execute(command), mutated: itemMutated)
                 items.append(item)
                 if item.status != .ok { break }
             }
@@ -39,7 +38,7 @@ struct WorkerComposition {
 }
 
 enum BuildIdentity {
-    static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0" }
+    static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.0" }
     static var current: String { (Bundle.main.object(forInfoDictionaryKey: "ReminderBuildID") as? String) ?? "reminder-dev-v1" }
     static var notes: [String] {
         ["Local acceptance is not proof of remote iCloud delivery.",

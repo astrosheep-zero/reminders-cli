@@ -1,4 +1,4 @@
-# Installation and setup
+# Installation and setup · v0.5.0
 
 `reminder` requires Apple silicon and macOS 26 or later. Private ReminderKit behavior can change between macOS versions. Prebuilt Homebrew binaries use ad-hoc signing and are not Developer ID signed or notarized.
 
@@ -17,7 +17,7 @@ The Homebrew formula installs a prebuilt arm64 `Reminder.app` into its `libexec`
 
 Installation does not launch the app, request Reminders access or change keychains. Run `reminder setup` yourself to request full Reminders access; normal commands refuse when access is missing. macOS may require you to approve the app under System Settings > Privacy & Security the first time it runs. An ad-hoc signature has an unstable code identity across upgrades, so a later version may require running `reminder setup` again.
 
-`reminder --version` reports the installed version. `--version --json` adds the build ID. `reminder --help` lists commands; `reminder <cmd> --help` shows syntax and examples. See the [CLI reference](cli.md) for flat flags, JSON output, and batching.
+`reminder --version` reports the installed version; check for `0.5.0` when using this guide. `--version --json` adds the build ID. `reminder --help` lists commands; `reminder <cmd> --help` shows syntax and examples. See the [CLI reference](cli.md) for flat JSON records, flags, and batching. When upgrading scripts, read reminder and list properties directly from each record and fetch a fresh reminder version token before a conditional write.
 
 ## Build from source
 
@@ -41,7 +41,7 @@ SIGNING_IDENTITY="-" bash scripts/build-app.sh --archive /tmp/reminder.tar.gz
 
 The archive contains `Reminder.app` and the `reminder` wrapper with extended-attribute clutter suppressed, suitable for a Homebrew formula.
 
-The bundle identifier is `dev.astrosheep.reminder`. By default the build uses ad-hoc signing. To use an existing signing identity, either pass it explicitly:
+The bundle identifier is `dev.astrosheep.reminder`. Automated builds must pass `SIGNING_IDENTITY="-"` explicitly to guarantee ad-hoc signing even if a local identity is configured. For a separately authorized manual build with an existing identity, either pass its fingerprint explicitly:
 
 ```sh
 SIGNING_IDENTITY='YOUR_EXISTING_CERTIFICATE_FINGERPRINT' bash scripts/build-app.sh

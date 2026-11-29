@@ -53,36 +53,28 @@ struct ResultDTO: Codable, Sendable {
     var tags: [Tag]? = nil
     var smartLists: [SmartList]? = nil
     var templates: [NamedEntity]? = nil
+}
 
-    init(kind: Kind) { self.kind = kind }
+extension ResultDTO {
     init(_ value: OperationResult) {
         switch value {
         case .reminders(let records):
-            kind = .reminders
-            reminders = records
+            self.init(kind: .reminders, reminders: records)
         case .mutation(let receipt):
-            kind = .mutation
-            mutation = receipt
+            self.init(kind: .mutation, mutation: receipt)
         case .deleted(let history):
-            kind = .deleted
-            scope = history.scope
-            entries = history.entries
+            self.init(kind: .deleted, scope: history.scope, entries: history.entries)
         case .image(let value):
-            kind = .image
-            fileName = value.fileName
-            contentType = value.contentType
-            byteCount = value.bytes.count
-            bytes = value.bytes
+            self.init(kind: .image, fileName: value.fileName, contentType: value.contentType, byteCount: value.bytes.count, bytes: value.bytes)
         case .catalog(let data, let scope):
-            kind = Kind(rawValue: scope.rawValue)!
             switch scope {
-            case .all: catalog = data
-            case .lists: lists = data.lists
-            case .groups: groups = data.groups
-            case .sections: sections = data.sections
-            case .tags: tags = data.tags
-            case .smartLists: smartLists = data.smartLists
-            case .templates: templates = data.templates
+            case .all: self.init(kind: .catalog, catalog: data)
+            case .lists: self.init(kind: .lists, lists: data.lists)
+            case .groups: self.init(kind: .groups, groups: data.groups)
+            case .sections: self.init(kind: .sections, sections: data.sections)
+            case .tags: self.init(kind: .tags, tags: data.tags)
+            case .smartLists: self.init(kind: .smartLists, smartLists: data.smartLists)
+            case .templates: self.init(kind: .templates, templates: data.templates)
             }
         }
     }
@@ -94,9 +86,7 @@ enum Presentation {
         case .diagnostics(var diagnostics):
             var output = diagnostics.error.map(OutputEnvelope.failure) ?? OutputEnvelope()
             diagnostics.error = nil
-            var result = ResultDTO(kind: .diagnostics)
-            result.diagnostics = diagnostics
-            output.result = result
+            output.result = ResultDTO(kind: .diagnostics, diagnostics: diagnostics)
             output.warnings += diagnostics.notes
             return output
         case .operations(let items, let total, let batch):
@@ -110,15 +100,12 @@ enum Presentation {
             }
             var result: ResultDTO?
             if batch {
-                var body = ResultDTO(kind: .batch)
-                body.completedCount = items.count - (stopped == nil ? 0 : 1)
-                body.totalCount = total
-                body.items = items.map { item in
+                let displayed = items.map { item in
                     var display = item.map(ResultDTO.init)
                     display.warnings = Self.warnings(for: item)
                     return display
                 }
-                result = body
+                result = ResultDTO(kind: .batch, completedCount: items.count - (stopped == nil ? 0 : 1), totalCount: total, items: displayed)
             } else if let stopped { result = stopped.result.map(ResultDTO.init) }
             else { result = merge(items.compactMap(\.result)).map(ResultDTO.init) }
             return OutputEnvelope(status: stopped?.status ?? .ok, result: result, error: failure, warnings: warnings)

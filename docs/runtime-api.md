@@ -1,4 +1,4 @@
-# One-shot Runtime API
+# One-shot Runtime API · v0.5.0
 
 `ReminderRuntime` imports only Foundation and RuntimeShim. It knows no Core command, result, error, or permission type. `ReminderCLI` owns serialization, `--worker` dispatch, packaging, and translating the opaque result into user output. Swift 6.2+, macOS 26+, Apple silicon. No third-party packages, daemon, network service, or retry.
 
@@ -67,7 +67,7 @@ public final class WorkerChannel: @unchecked Sendable {
 }
 ```
 
-The initializer writes hello immediately, before reading any request. Descriptors are borrowed, not closed by the channel; production uses stdin/stdout. Read one request, decode the CLI's `WorkerRequest`, execute it, encode the typed `WorkerResponse`, finish, and exit. An operations request carries an ordered array of Core commands; `WorkerComposition` runs it sequentially on one native backend and stops at the first failure or unknown outcome. `readRequest` requires EOF after the single request line and rejects extra requests or trailing bytes. Do not instantiate native stores or request authorization before handshake and request validation.
+The initializer writes hello immediately, before reading any request. Descriptors are borrowed, not closed by the channel; production uses stdin/stdout. Read one request, decode the CLI's `WorkerRequest`, execute it, encode the typed `WorkerResponse`, finish, and exit. An operations request carries an ordered array of Core commands; `WorkerComposition` runs it sequentially on one native backend and stops at the first failure or unknown outcome. The frontend decodes and parses [batch input](cli.md#batches-and-partial-results) before dispatch; those raw JSON objects do not travel on the wire. In v0.5.0 the typed payload uses flat Core reminder/list records, while the outer Runtime frame format is unchanged. `readRequest` requires EOF after the single request line and rejects extra requests or trailing bytes. Do not instantiate native stores or request authorization before handshake and request validation.
 
 Pass `try channel.mutationStarted()` as the synchronous Core pre-save callback. The marker is fully written before this call returns. If it throws, abort the save; swallowing this error violates the no-false-failure guarantee. Repeated pre-save callbacks on the same channel are idempotent. `finish` is permitted once, after reading a request, with or without mutation. Re-reading, finishing twice, or mutation after finish throws. A read, write or oversize-result failure poisons the channel. Exit on errors; never improvise another stdout protocol or retry a save. There is only one transport request, even when it contains multiple commands. The worker does not read another request.
 

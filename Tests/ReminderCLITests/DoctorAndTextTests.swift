@@ -47,7 +47,7 @@ struct DoctorAndTextTests {
             let invocation = try CLIParser.parse([flag, "--json"])
             let result = try #require(try localEnvelope(invocation.request)?.result)
             #expect(invocation.json && result.kind == .version)
-            #expect(result.version == "0.4.0" && result.buildID == BuildIdentity.current)
+            #expect(result.version == "0.5.0" && result.buildID == BuildIdentity.current)
         }
         let global = try #require(try localEnvelope(CLIParser.parse(["-h"]).request))
         #expect(try global.text().split(separator: "\n", omittingEmptySubsequences: false).count <= 31)
@@ -56,26 +56,54 @@ struct DoctorAndTextTests {
         let text = try command.text()
         #expect(text.contains("--before") && text.contains("Example:"))
     }
-    @Test func reminderOutputUsesCivilDatesAndUTCMetadata() throws {
-        let fields = ReminderFields(title: "Buy milk", listID: "L", due: .date(CalendarDate(2030, 2, 3)),
+    @Test func multilineHelpKeepsGlobalFlagOnUsageAndExplainsNewArguments() throws {
+        for (topic, flags) in ["find": ["--priority", "--due", "--due-from", "--due-before"],
+            "smart-lists add": ["--tag-match", "--due-past", "--no-location", "--list"],
+            "smart-lists edit": ["--clear", "color,icon,tag,date,priority,flagged,list,location"],
+            "batch": [#""title""#, #""tag""#, #""image-id""#, "no-location", "no-repeating"]] {
+            let text = try CLIHelp.text(topic)
+            #expect(text.split(separator: "\n").first?.hasSuffix("[--json]") == true)
+            #expect(flags.allSatisfy { text.contains($0) })
+        }
+        #expect(try CLIHelp.text("setup") == "Usage: reminder setup [--json]")
+    }
+    @Test func reminderOutputUsesFlatJSONAndShowsNonemptyDetails() throws {
+        let item = Reminder(id: "R", title: "Buy milk", listID: "L", notes: "Remember oat\nCheck dates", due: .date(CalendarDate(2030, 2, 3)),
             start: .localDateTime(CalendarDate(2030, 2, 2), hour: 9, minute: 30, second: 0),
-            recurrence: Recurrence(frequency: .daily, end: .until(CalendarDate(2030, 3, 3))))
-        let item = Reminder(id: "R", fields: fields, creationDate: Date(timeIntervalSince1970: 0))
+            recurrence: Recurrence(frequency: .daily, end: .until(CalendarDate(2030, 3, 3))),
+            alerts: [EarlyAlert(before: 3, unit: .hours)], location: .gettingInCar, contact: ContactAlert(phones: ["123"]),
+            url: "https://example.test", priority: .high, flagged: true, urgent: true, completed: true, tags: ["food", "home"],
+            parentID: "P", sectionID: "S", assigneeID: "A", images: [ImageAttachment(id: "I", fileName: "milk.png", contentType: "image/png", byteCount: 9)],
+            childIDs: ["C"], creationDate: Date(timeIntervalSince1970: 0))
         let output = OutputEnvelope(result: ResultDTO(.reminders([item])))
         let text = try output.text()
-        #expect(text.contains("due=2030-02-03  start=2030-02-02T09:30:00"))
+        #expect(text.hasPrefix("R  [x] Buy milk  due=2030-02-03  start=2030-02-02T09:30:00  !high  [flagged]  [urgent]  #food,#home  list=L  version="))
         #expect(text.contains(try item.version()))
+        for detail in ["notes: Remember oat\n    Check dates", "url: https://example.test", "recurrence:", "alerts: 3 hours before",
+                       "location:", "contact:", "parentID: P", "sectionID: S", "assigneeID: A", "images:", "childIDs: C"] {
+            #expect(text.contains("\n  " + detail))
+        }
         let root = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
         let body = try #require(root["result"] as? [String: Any])
         let row = try #require((body["reminders"] as? [[String: Any]])?.first)
-        let record = try #require(row["fields"] as? [String: Any])
+        #expect(row["fields"] == nil)
+        #expect(row["title"] as? String == "Buy milk" && row["listID"] as? String == "L")
+        #expect((row["alerts"] as? [[String: Any]])?.first?["before"] as? Int == 3)
         #expect(row["creationDate"] as? String == "1970-01-01T00:00:00Z")
-        #expect(record["due"] as? String == "2030-02-03")
-        #expect(record["start"] as? String == "2030-02-02T09:30:00")
-        let recurrence = try #require(record["recurrence"] as? [String: Any])
+        #expect(row["due"] as? String == "2030-02-03")
+        #expect(row["start"] as? String == "2030-02-02T09:30:00")
+        let recurrence = try #require(row["recurrence"] as? [String: Any])
         let end = try #require(recurrence["end"] as? [String: String])
         #expect(end == ["kind": "until", "value": "2030-03-03"])
         #expect(row["version"] as? String == (try item.version()))
+    }
+    @Test func listOutputUsesFlatCoreProperties() throws {
+        let list = ReminderList(id: "L", name: "Inbox", color: "blue", pinned: true, isDefault: true)
+        let output = OutputEnvelope(result: ResultDTO(.catalog(Catalog(lists: [list]), scope: .lists)))
+        #expect(try output.text() == "L  Inbox  [default]  [pinned]  color=blue\n")
+        let object = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
+        let row = try #require(((object["result"] as? [String: Any])?["lists"] as? [[String: Any]])?.first)
+        #expect(row["name"] as? String == "Inbox" && row["pinned"] as? Bool == true && row["fields"] == nil)
     }
     @Test func savingImageReplacesFileAndOmitsBase64FromReceipt() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-output-\(UUID())")

@@ -15,31 +15,45 @@ struct ParserTests {
         let commands = try operations(["add", "Trip", "Hotel", "--json", "--list=Inbox", "--due", "2030-02-03T09:30", "--start=2030-02-02",
             "--repeat", "monthly", "--every=2", "--weekdays", "1mon,-1fri", "--month-days", "1,15", "--months", "1,12",
             "--until", "2031-01-01", "--alert", "30m,2h", "--alert=1mo", "--place", "Station", "--lat=31.2", "--lon", "-121.5",
-            "--when", "leaving", "--address", "Central", "--contact-phone", "+1234,+5678", "--contact-email", "a@example.test",
+            "--when", "leaving", "--address", "Central", "--contact-phone", "+1234,+5678", "--contact-phone", "+9876", "--contact-email", "a@example.test",
             "--parent", "P", "--section", "S", "--after", "Other trip", "--assignee", "me", "--url=https://example.test",
             "--tags=travel,work", "--tag", "urgent", "--flagged", "--urgent", "--no-completed", "--priority", "high"])
         #expect(commands.count == 2)
-        let expected = ReminderFields(title: "Trip", listID: "Inbox", due: .localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0),
-            start: .date(CalendarDate(2030, 2, 2)), recurrence: Recurrence(frequency: .monthly, interval: 2,
-                weekdays: [RecurrenceDay(.monday, ordinal: 1), RecurrenceDay(.friday, ordinal: -1)], monthDays: [1, 15], months: [1, 12], end: .until(CalendarDate(2031, 1, 1))),
-            earlyAlerts: [EarlyAlert(before: 30, unit: .minutes), EarlyAlert(before: 2, unit: .hours), EarlyAlert(before: 1, unit: .months)],
-            location: .place(title: "Station", latitude: 31.2, longitude: -121.5, radius: 100, address: "Central", when: .leaving),
-            contact: ContactAlert(phones: ["+1234", "+5678"], emails: ["a@example.test"]), url: "https://example.test", priority: .high,
-            flagged: true, urgent: true, tags: ["travel", "work", "urgent"], parentID: "P", sectionID: "S", position: .after("Other trip"), assigneeID: "me")
+        var expected = ReminderDraft(title: "Trip", listID: "Inbox")
+        expected.due = .localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0)
+        expected.start = .date(CalendarDate(2030, 2, 2))
+        expected.recurrence = Recurrence(frequency: .monthly, interval: 2,
+            weekdays: [RecurrenceDay(.monday, ordinal: 1), RecurrenceDay(.friday, ordinal: -1)], monthDays: [1, 15], months: [1, 12], end: .until(CalendarDate(2031, 1, 1)))
+        expected.alerts = [EarlyAlert(before: 30, unit: .minutes), EarlyAlert(before: 2, unit: .hours), EarlyAlert(before: 1, unit: .months)]
+        expected.location = .place(title: "Station", latitude: 31.2, longitude: -121.5, radius: 100, address: "Central", when: .leaving)
+        expected.contact = ContactAlert(phones: ["+1234,+5678", "+9876"], emails: ["a@example.test"])
+        expected.url = "https://example.test"
+        expected.priority = .high
+        expected.flagged = true
+        expected.urgent = true
+        expected.tags = ["travel", "work", "urgent"]
+        expected.parentID = "P"
+        expected.sectionID = "S"
+        expected.position = .after("Other trip")
+        expected.assigneeID = "me"
         var second = expected
         second.title = "Hotel"
-        #expect(commands == [.create(ReminderDraft(fields: expected)), .create(ReminderDraft(fields: second))])
+        #expect(commands == [.create(expected), .create(second)])
     }
 
     @Test func sparseEditAndOptionalVersions() throws {
         var patch = ReminderPatch()
         patch.title = .set("New")
         patch.notes = .clear
-        patch.earlyAlerts = .clear
+        patch.alerts = .clear
+        patch.recurrence = .clear
+        patch.tags = .clear
         patch.location = .set(.gettingOutOfCar)
         patch.completed = .set(false)
-        patch.removeImageIDs = ["A", "B", "C"]
-        #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alerts", "--car=out", "--no-completed",
+        patch.removeImageIDs = ["A,B", "C"]
+        #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alert,repeat,tag", "--car=out", "--no-completed",
+            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", version: nil, patch: patch)])
+        #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alerts,recurrence,tags", "--car=out", "--no-completed",
             "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", version: nil, patch: patch)])
         #expect(try operations(["done", "a", "b"]) == [.complete(id: "a", version: nil, completed: true), .complete(id: "b", version: nil, completed: true)])
         #expect(try operations(["undo", "a", "--expect-version=latest"]) == [.complete(id: "a", version: "latest", completed: false)])
@@ -52,23 +66,43 @@ struct ParserTests {
 
     @Test func findFiltersAndContainers() throws {
         guard case .find(let query) = try operations(["find", "milk", "--matching=prefix", "--include-completed", "--no-completed", "--flagged",
-            "--no-urgent", "--repeating", "--no-location", "--has-due", "--exclude-tags=home,travel", "--tag=work", "--tag-match=any", "--limit=5", "--offset=2"]).first else {
+            "--no-urgent", "--repeating", "--no-location", "--has-due", "--exclude-tags=home,travel", "--tag=work", "--tag-match=any",
+            "--priority=none", "--due-from=2030-02-03T09:30", "--due-before=2030-02-04", "--limit=5", "--offset=2"]).first else {
             Issue.record("Expected query"); return
         }
         #expect(query.text == "milk" && query.matching == .prefix && query.tagMatch == .any)
         #expect(query.includeCompleted && query.completed == false && query.flagged == true && query.urgent == false)
         #expect(query.repeating == true && query.hasLocation == false && query.hasDueDate == true)
         #expect(query.tags == ["work"] && query.excludeTags == ["home", "travel"] && query.limit == 5 && query.offset == 2)
+        #expect(query.priority == Priority.none && query.dueFrom?.iso8601 == "2030-02-03T09:30:00" && query.dueBefore?.iso8601 == "2030-02-04")
+        var exact = ReminderQuery()
+        exact.due = .date(CalendarDate(2030, 2, 3))
+        #expect(try operations(["find", "--due=2030-02-03"]) == [.find(exact)])
         #expect(try operations(["lists", "add", "Work", "--pinned", "--sort=due", "--kind=groceries", "--after=Inbox"]) ==
-            [.list(.create(ListFields(name: "Work", pinned: true, kind: .groceries, sort: .due, position: .after("Inbox"))))])
+            [.list(.create(ListDraft(name: "Work", pinned: true, kind: .groceries, sort: .due, position: .after("Inbox"))))])
         #expect(try operations(["lists", "clear-completed", "L", "-y"]) == [.list(.clearCompleted("L", confirmed: true))])
         #expect(try operations(["sections", "add", "Later", "--list=L", "--after=Today"]) == [.section(.create(list: "L", name: "Later", position: .after("Today")))])
         #expect(try operations(["sections", "edit", "S", "--list=L", "--before=Next"]) == [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .before("Next"))))])
-        #expect(try operations(["groups", "rename", "Old", "New"]) == [.group(.rename("Old", name: "New"))])
-        #expect(try operations(["tags", "rename", "old", "new"]) == [.tag(.rename("old", name: "new"))])
+        #expect(try operations(["groups", "edit", "Old", "--name", "New"]) == [.group(.update("Old", name: "New"))])
+        #expect(try operations(["tags", "edit", "old", "--name=new"]) == [.tag(.update("old", name: "new"))])
         #expect(try operations(["templates", "add", "Weekly", "--from-list", "Work", "--include-completed"]) == [.template(.create(name: "Weekly", list: "Work", includeCompleted: true))])
-        let filters = #"[{"kind":"date","value":{"kind":"range","from":"2030-01-01","before":"2031-01-01"}}]"#
-        #expect(try operations(["smart-lists", "add", "Soon", "--filters", filters]) == [.smartList(.create(SmartListDraft(name: "Soon", filters: [.date(.range(from: CalendarDate(2030, 1, 1), before: CalendarDate(2031, 1, 1)))])))])
+    }
+
+    @Test func flatSmartListFiltersAndSparseClear() throws {
+        let commands = try operations(["smart-lists", "add", "Soon", "--tags=work,home", "--tag-match=any", "--match=any",
+            "--due=2032-02-29", "--priority=high", "--priorities=low,medium", "--no-flagged", "--list=Work, Today", "--lists=Other", "--car=out"])
+        #expect(commands == [.smartList(.create(SmartListDraft(name: "Soon", match: .any, filters: [
+            .tags(["work", "home"], match: .any), .date(.range(from: CalendarDate(2032, 2, 29), before: CalendarDate(2032, 3, 1))),
+            .priorities([.high, .low, .medium]), .flagged(false), .lists(["Work, Today", "Other"]), .location(.gettingOutOfCar)])))])
+        var patch = SmartListPatch()
+        patch.filters = [.date(.relative(past: 0, future: 2, unit: .months)), .location(.none)]
+        #expect(try operations(["smart-lists", "edit", "Soon", "--clear=tags,priority,lists", "--due-in=2mo", "--no-location"]) ==
+            [.smartList(.update("Soon", patch, clear: [.tags, .priorities, .lists]))])
+        for (flags, date): ([String], DateFilter) in [(["--no-due"], .none), (["--has-due"], .any),
+            (["--due-past=3h"], .relative(past: 3, future: 0, unit: .hours)),
+            (["--due-from=2030-01-01", "--due-before=2031-01-01"], .range(from: CalendarDate(2030, 1, 1), before: CalendarDate(2031, 1, 1)))] {
+            #expect(try operations(["smart-lists", "add", "Date"] + flags) == [.smartList(.create(SmartListDraft(name: "Date", filters: [.date(date)])))])
+        }
     }
 
     @Test(arguments: [
@@ -80,7 +114,16 @@ struct ParserTests {
         ["edit", "A", "--lat=3"], ["edit", "A", "--car=in", "--place=X"], ["edit", "A", "--every=2"],
         ["edit", "A", "--repeat=daily", "--count=3", "--until=2030-01-01"], ["image", "R", "I"],
         ["groups", "delete", "G"], ["sections", "delete", "S", "--yes"], ["templates", "add", "T"],
-        ["smart-lists", "add", "Soon", "--filters", #"[{"kind":"date","value":{"kind":"range","from":"2030-01-01T00:00"}}]"#],
+        ["find", "--due=2030-02-03", "--due-from=2030-02-03"], ["find", "--due=2030-02-03", "--no-due"],
+        ["find", "--due-from=2030-02-04", "--due-before=2030-02-04"], ["find", "--smart-list=Inbox", "--priority=high"],
+        ["add", "A", "--list=L", "--lists=M"], ["edit", "A", "--priority=high", "--priorities=low"],
+        ["find", "--list=L", "--list=L"], ["find", "--priority=low,medium"], ["edit", "A", "--clear=alert,alerts"],
+        ["groups", "rename", "Old", "New"], ["tags", "rename", "old", "new"], ["tags", "edit", "old"],
+        ["smart-lists", "add", "Soon", "--filters", "[]"], ["smart-lists", "add", "Soon"],
+        ["smart-lists", "add", "Soon", "--tag-match=any", "--flagged"], ["smart-lists", "add", "Soon", "--priority=none"],
+        ["smart-lists", "add", "Soon", "--no-due", "--due-in=1w"], ["smart-lists", "add", "Soon", "--due-in=5m"],
+        ["smart-lists", "add", "Soon", "--due=2030-01-01T00:00"], ["smart-lists", "add", "Soon", "--no-location", "--car=in"],
+        ["smart-lists", "edit", "Soon", "--clear=tag,tags"], ["smart-lists", "edit", "Soon", "--clear=due", "--has-due"],
     ]) func invalidGrammar(_ args: [String]) {
         #expect(throws: Failure.self) { try CLIParser.parse(args) }
     }
@@ -101,17 +144,44 @@ struct ParserTests {
         #expect(throws: Failure.self) { try CLIParser.parse(["batch", "--file", url.path]) }
     }
 
+    @Test func batchNegativesTypedValuesAndPositionalTags() throws {
+        let input = #"""
+        [{"op":"find","no-completed":true,"no-due":true,"no-flagged":true,"no-urgent":true,"no-repeating":true,"no-location":true,"limit":4},
+         {"op":"groups edit","id":"Old","name":"New"},{"op":"tags edit","tag":"old","name":"new"},{"op":"tags delete","id":"other","yes":true},
+         {"op":"lists add","name":"Unpinned","no-pinned":true},
+         {"op":"smart-lists add","name":"Comma","list":["Inbox, Today","Other"],"has-due":false},
+         {"op":"add","title":"Recurring","due":"2030-01-01","repeat":"yearly","months":[1,12],"month-days":[-1],"place":"Station","lat":31.2,"lon":-120}]
+        """#
+        let expected = try operations(["find", "--no-completed", "--no-due", "--no-flagged", "--no-urgent", "--no-repeating", "--no-location", "--limit=4"])
+            + operations(["groups", "edit", "Old", "--name=New"]) + operations(["tags", "edit", "old", "--name=new"])
+            + operations(["tags", "delete", "other", "--yes"]) + operations(["lists", "add", "Unpinned", "--no-pinned"])
+            + operations(["smart-lists", "add", "Comma", "--list=Inbox, Today", "--list=Other", "--no-due"])
+            + operations(["add", "Recurring", "--due=2030-01-01", "--repeat=yearly", "--months=1,12", "--month-days=-1", "--place=Station", "--lat=31.2", "--lon=-120"])
+        #expect(try CLIParser.batchCommands(Data(input.utf8)) == expected)
+    }
+
+    @Test(arguments: [#"{"op":"find","completed":false,"no-completed":true}"#,
+        #"{"op":"find","no-due":false}"#, #"{"op":"find","no-location":true,"has-location":false}"#,
+        #"{"op":"find","completed":true,"complet\u0065d":false}"#,
+        #"{"op":"find","flagged":0}"#, #"{"op":"find","limit":true}"#, #"{"op":"find","priority":["high"]}"#,
+        #"{"op":"find","text":null}"#, #"{"op":"find","text":{"value":"x"}}"#])
+    func batchRejectsInvalidShapesAndSwitches(_ object: String) {
+        #expect(throws: Failure.self) { try CLIParser.batchCommands(Data("[\(object)]".utf8)) }
+    }
+
     @Test func imageReadsOnlyBoundedRegularFilesAndInfersType() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let jpeg = directory.appendingPathComponent("one.jpeg"), magic = directory.appendingPathComponent("no-extension")
+        let jpeg = directory.appendingPathComponent("one,two.jpeg"), magic = directory.appendingPathComponent("no-extension")
         try Data([0xff, 0xd8, 0xff, 0xd9]).write(to: jpeg)
         let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="))
         try png.write(to: magic)
-        guard case .create(let draft) = try operations(["add", "Pictures", "--image=\(jpeg.path),\(magic.path)"]).first else {
-            Issue.record("Expected draft"); return
-        }
+        let commands = try operations(["add", "Pictures", "--image=\(jpeg.path)", "--image", magic.path])
+        guard case .create(let draft) = commands.first else { Issue.record("Expected draft"); return }
+        let batch = try JSONSerialization.data(withJSONObject: [["op": "add", "title": "Pictures", "image": [jpeg.path, magic.path]]])
+        #expect(try CLIParser.batchCommands(batch) == commands)
+        #expect(draft.images.map(\.fileName) == ["one,two.jpeg", "no-extension"])
         #expect(draft.images.map(\.contentType) == ["image/jpeg", "image/png"])
         #expect(draft.images[1].bytes == png)
         #expect(throws: Failure.self) { try operations(["add", "X", "--image=\(directory.path)"]) }

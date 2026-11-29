@@ -35,7 +35,7 @@ Or use it directly in your terminal:
 
 ```sh
 reminder add 'Pack charger' 'Pack passport' --list Travel --due 2030-05-09
-reminder find --list Travel --no-completed
+reminder find --list Travel --due 2030-05-09 --no-completed
 reminder edit 'Pack charger' --notes 'Bring a spare cable'
 ```
 

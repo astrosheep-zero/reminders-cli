@@ -103,19 +103,14 @@ int rr_poll(int input, int output, int diagnostic, int milliseconds, int *ready)
     return 0;
 }
 
-long rr_read(int fd, void *bytes, size_t length, int *code) {
-    ssize_t value = read(fd, bytes, length);
+static long io_result(ssize_t value, int *code) {
     if (value >= 0) return value;
     *code = errno;
-    return errno == EAGAIN || errno == EINTR ? -1 : -2;
+    return *code == EAGAIN || *code == EINTR ? -1 : -2;
 }
 
-long rr_write(int fd, const void *bytes, size_t length, int *code) {
-    ssize_t value = write(fd, bytes, length);
-    if (value >= 0) return value;
-    *code = errno;
-    return errno == EAGAIN || errno == EINTR ? -1 : -2;
-}
+long rr_read(int fd, void *bytes, size_t length, int *code) { return io_result(read(fd, bytes, length), code); }
+long rr_write(int fd, const void *bytes, size_t length, int *code) { return io_result(write(fd, bytes, length), code); }
 
 int rr_write_all(int fd, const void *bytes, size_t length) {
     if (fcntl(fd, F_SETNOSIGPIPE, 1) < 0) return errno;

@@ -362,7 +362,7 @@ static NSDictionary *ColorValue(id value) {
 - (NSDictionary *)listValue:(id)list {
     NSMutableDictionary *result = [@{
         @"id": ObjectID(list), @"name": Required(O(O(list, "storage"), "name"), @"List name"),
-        @"shared": @(B(list, "isShared")), @"pinned": @(B(list, "isPinned")),
+        @"pinned": @(B(list, "isPinned")),
         @"groceries": @(B(O(list, "storage"), "shouldCategorizeGroceryItems")),
         @"members": [self sharees:list]
     } mutableCopy];
@@ -577,19 +577,16 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
     NSArray *rules = O(reminder, "recurrenceRules") ?: @[];
     if (rules.count > 1) Refuse(RNErrorUnsupported, @"Multiple native recurrence rules cannot be represented without loss");
     if (rules.count) result[@"repeat"] = RuleValue(rules.firstObject);
-    NSMutableArray *alarms = [NSMutableArray array];
-    NSMutableArray *places = [NSMutableArray array];
     for (id alarm in O(reminder, "alarms") ?: @[]) {
         if (B(alarm, "isSnooze")) continue;
         id trigger = Required(O(alarm, "trigger"), @"Alarm trigger");
         NSDictionary *place = PlaceValue(trigger);
-        if (place) [places addObject:place];
-        else if ([trigger isKindOfClass:C(@"REMAlarmDateTrigger")]) [alarms addObject:Required(O(trigger, "dateComponents"), @"Date alarm")];
+        if (place) {
+            if (result[@"location"]) Refuse(RNErrorUnsupported, @"Multiple location/vehicle alarms cannot be represented without loss");
+            result[@"location"] = place;
+        } else if ([trigger isKindOfClass:C(@"REMAlarmDateTrigger")]) Required(O(trigger, "dateComponents"), @"Date alarm");
         else Refuse(RNErrorUnsupported, [@"Unrepresentable alarm type " stringByAppendingString:NSStringFromClass([trigger class])]);
     }
-    result[@"alarms"] = alarms;
-    if (places.count > 1) Refuse(RNErrorUnsupported, @"Multiple location/vehicle alarms cannot be represented without loss");
-    if (places.count) result[@"location"] = places.firstObject;
     id contact = O(reminder, "contactHandles");
     if (contact) result[@"contact"] = @{@"phones": O(contact, "phones") ?: @[], @"emails": O(contact, "emails") ?: @[]};
     id attachments = O(reminder, "attachmentContext");
@@ -602,8 +599,7 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
             ? @"Image attachment has no local file URL; it may not be downloaded from iCloud yet. Open Reminders to download it, then retry."
             : @"Native image URL (image may not be downloaded) returned no value");
         NSMutableDictionary *info = [@{@"id": ObjectID(image), @"type": Required(O(image, "uti"), @"Image content type"),
-            @"width": @(I(image, "width")), @"height": @(I(image, "height")), @"size": @(I(image, "fileSize")),
-            @"fileName": url.lastPathComponent, @"sourceURL": url} mutableCopy];
+            @"size": @(I(image, "fileSize")), @"fileName": url.lastPathComponent, @"sourceURL": url} mutableCopy];
         if (imageBytes) {
             if ([info[@"size"] unsignedLongLongValue] > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
             NSError *fileError = nil;

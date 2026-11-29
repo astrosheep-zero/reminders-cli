@@ -1,13 +1,13 @@
 import Foundation
 
 public enum ListAction: Codable, Sendable, Equatable {
-    case create(ListFields)
+    case create(ListDraft)
     case update(String, ListPatch, clear: [ListClear] = [])
     case clearCompleted(String, confirmed: Bool)
     case delete(String, confirmed: Bool)
 }
 public enum GroupAction: Codable, Sendable, Equatable {
-    case create(String), rename(String, name: String), delete(String, confirmed: Bool)
+    case create(String), update(String, name: String), delete(String, confirmed: Bool)
 }
 public enum SectionAction: Codable, Sendable, Equatable {
     case create(list: String, name: String, position: Position? = nil)
@@ -15,7 +15,7 @@ public enum SectionAction: Codable, Sendable, Equatable {
     case delete(list: String, section: String, confirmed: Bool)
 }
 public enum TagAction: Codable, Sendable, Equatable {
-    case rename(String, name: String), delete(String, confirmed: Bool)
+    case update(String, name: String), delete(String, confirmed: Bool)
 }
 public enum SmartListAction: Codable, Sendable, Equatable {
     case create(SmartListDraft), update(String, SmartListPatch, clear: [SmartListClear]), delete(String, confirmed: Bool)
@@ -130,8 +130,8 @@ public protocol ReminderBackend: AnyObject {
     func deleteReminders(ids: [String]) throws -> MutationResult
     /// Restores root + saved children + any additional native children using the saved parent evidence.
     func restoreReminder(id: String, listID: String, knownChildIDs: [String], parentID: String?) throws -> MutationResult
-    func createList(_ fields: ListFields) throws -> MutationResult
-    func updateList(id: String, fields: ListFields) throws -> MutationResult
+    func createList(_ draft: ListDraft) throws -> MutationResult
+    func updateList(id: String, fields: ListDraft) throws -> MutationResult
     func deleteList(id: String) throws -> MutationResult
     func group(_ action: GroupAction) throws -> MutationResult
     func section(_ action: SectionAction) throws -> MutationResult
@@ -159,8 +159,8 @@ public extension ReminderBackend {
     func restoreReminder(id: String, listID: String, knownChildIDs: [String], parentID: String?) throws -> MutationResult {
         throw Failure(.unsupported, "Restore unavailable")
     }
-    func createList(_ fields: ListFields) throws -> MutationResult { throw Failure(.unsupported, "List creation unavailable") }
-    func updateList(id: String, fields: ListFields) throws -> MutationResult { throw Failure(.unsupported, "List update unavailable") }
+    func createList(_ draft: ListDraft) throws -> MutationResult { throw Failure(.unsupported, "List creation unavailable") }
+    func updateList(id: String, fields: ListDraft) throws -> MutationResult { throw Failure(.unsupported, "List update unavailable") }
     func deleteList(id: String) throws -> MutationResult { throw Failure(.unsupported, "List deletion unavailable") }
     func group(_ action: GroupAction) throws -> MutationResult { throw Failure(.unsupported, "Group mutation unavailable") }
     func section(_ action: SectionAction) throws -> MutationResult { throw Failure(.unsupported, "Section mutation unavailable") }

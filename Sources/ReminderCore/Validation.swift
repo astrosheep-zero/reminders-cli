@@ -9,28 +9,36 @@ public enum Validation {
         guard query.matching == nil || query.text != nil else { throw Failure(.invalidInput, "Matching requires text") }
         try tags((query.tags ?? []) + (query.excludeTags ?? []))
         guard query.tagMatch == nil || !(query.tags ?? []).isEmpty else { throw Failure(.invalidInput, "Tag match requires included tags") }
-        if query.smartList != nil && (query.completed != nil || query.text != nil || query.matching != nil || query.tags != nil || query.excludeTags != nil || query.tagMatch != nil || query.list != nil || query.flagged != nil || query.urgent != nil || query.repeating != nil || query.hasLocation != nil || query.hasDueDate != nil) {
+        let dueFilters = [query.due, query.dueFrom, query.dueBefore].compactMap { $0 }
+        try dueFilters.forEach(date)
+        if query.due != nil && dueFilters.count > 1 { throw Failure(.invalidInput, "Due cannot be combined with due bounds") }
+        if let from = query.dueFrom, let before = query.dueBefore, !(from < before) {
+            throw Failure(.invalidInput, "Due-from must precede due-before")
+        }
+        if !dueFilters.isEmpty && query.hasDueDate == false { throw Failure(.invalidInput, "Due filters conflict with no-due") }
+        if query.smartList != nil && (query.hasPostCriteria || query.completed != nil || query.text != nil || query.matching != nil || query.tags != nil || query.excludeTags != nil || query.tagMatch != nil || query.list != nil || query.flagged != nil || query.urgent != nil || query.repeating != nil || query.hasLocation != nil || query.hasDueDate != nil) {
             throw Failure(.invalidInput, "Smart list cannot be combined with search criteria")
         }
     }
 
-    public static func date(_ date: CalendarDate) throws {
-        guard (1...9999).contains(date.year), (1...12).contains(date.month), (1...31).contains(date.day) else {
+    static var civilCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+    public static func date(_ date: CalendarDate) throws { _ = try instant(date) }
+    static func instant(_ date: CalendarDate) throws -> Date {
+        let calendar = civilCalendar, components = DateComponents(year: date.year, month: date.month, day: date.day)
+        guard (1...9999).contains(date.year), (1...12).contains(date.month), (1...31).contains(date.day),
+              let instant = calendar.date(from: components), calendar.dateComponents([.year, .month, .day], from: instant) == components else {
             throw Failure(.invalidInput, "Invalid Gregorian date")
         }
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = DateComponents(year: date.year, month: date.month, day: date.day)
-        guard let instant = calendar.date(from: components),
-              calendar.dateComponents([.year, .month, .day], from: instant) == components else {
-            throw Failure(.invalidInput, "Invalid Gregorian date")
-        }
+        return instant
     }
     public static func date(_ date: ReminderDate) throws {
         try self.date(date.day)
-        if case .localDateTime(_, let h, let m, let s) = date {
-            guard (0...23).contains(h), (0...59).contains(m), (0...59).contains(s) else {
-                throw Failure(.invalidInput, "Invalid local time")
-            }
+        if case .localDateTime(_, let h, let m, let s) = date, !(0...23).contains(h) || !(0...59).contains(m) || !(0...59).contains(s) {
+            throw Failure(.invalidInput, "Invalid local time")
         }
     }
     public static func recurrence(_ rule: Recurrence, due: ReminderDate) throws {
@@ -38,14 +46,10 @@ public enum Validation {
               rule.months.allSatisfy({ (1...12).contains($0) }) else {
             throw Failure(.invalidInput, "Invalid recurrence interval, month or day")
         }
-        for day in rule.weekdays {
-            if let ordinal = day.ordinal {
-                guard ordinal != 0, (-53...53).contains(ordinal),
-                      rule.frequency == .monthly || rule.frequency == .yearly,
-                      rule.frequency != .monthly || (-5...5).contains(ordinal) else {
-                    throw Failure(.invalidInput, "Invalid recurrence weekday ordinal")
-                }
-            }
+        let ordinals = rule.weekdays.compactMap(\.ordinal)
+        let allowed = rule.frequency == .monthly ? -5...5 : -53...53
+        if !ordinals.isEmpty && (!(rule.frequency == .monthly || rule.frequency == .yearly) || ordinals.contains { $0 == 0 || !allowed.contains($0) }) {
+            throw Failure(.invalidInput, "Invalid recurrence weekday ordinal")
         }
         if case .count(let count) = rule.end, count <= 0 { throw Failure(.invalidInput, "Repeat count must be positive") }
         if case .until(let day) = rule.end {
@@ -53,11 +57,13 @@ public enum Validation {
             guard day >= due.day else { throw Failure(.invalidInput, "Repeat end precedes due date") }
         }
     }
-    public static func fields(_ f: ReminderFields, images: [ImageInput] = [], listRequired: Bool = true) throws {
+    public static func reminder(_ draft: ReminderDraft, listRequired: Bool = true) throws {
+        try reminder(draft, images: draft.images, listRequired: listRequired)
+    }
+    static func reminder(_ f: some ReminderState, images: [ImageInput], listRequired: Bool = true) throws {
         try name(f.title)
         guard !listRequired || !f.listID.isEmpty else { throw Failure(.invalidInput, "List is required") }
-        if let due = f.due { try date(due) }
-        if let start = f.start { try date(start) }
+        try [f.due, f.start].compactMap { $0 }.forEach(date)
         if let due = f.due, let start = f.start, due < start {
             throw Failure(.invalidInput, "Start is after due date")
         }
@@ -65,7 +71,7 @@ public enum Validation {
             guard let due = f.due else { throw Failure(.invalidInput, "Repeat requires due date") }
             try self.recurrence(recurrence, due: due)
         }
-        guard f.earlyAlerts.isEmpty || f.due != nil, f.earlyAlerts.allSatisfy({ $0.before > 0 }) else {
+        guard f.alerts.isEmpty || f.due != nil, f.alerts.allSatisfy({ $0.before > 0 }) else {
             throw Failure(.invalidInput, "Early alerts require a due date and positive offset")
         }
         guard !f.urgent || f.due?.hasTime == true else { throw Failure(.invalidInput, "Urgent requires a timed due date") }
@@ -98,42 +104,36 @@ public enum Validation {
             throw Failure(.invalidInput, "Name must not be empty or contain NUL")
         }
     }
-    static func list(_ fields: ListFields) throws {
-        try name(fields.name)
-        if let color = fields.color {
+    static func list(_ draft: ListDraft) throws { try appearance(name: draft.name, color: draft.color, icon: draft.icon) }
+    static func appearance(name: String?, color: String?, icon: String?) throws {
+        if let name { try self.name(name) }
+        if let color {
             let names = ["red", "orange", "yellow", "green", "light-blue", "blue", "indigo", "pink", "purple", "brown", "gray", "rose"]
             let hex = color.count == 7 && color.first == "#" && color.dropFirst().allSatisfy(\.isHexDigit)
             guard names.contains(color) || hex else { throw Failure(.invalidInput, "Invalid list color") }
         }
-        if let icon = fields.icon { try name(icon) }
+        if let icon { try self.name(icon) }
     }
     public static func filters(_ filters: [SmartFilter]) throws {
         guard !filters.isEmpty else { throw Failure(.invalidInput, "Smart lists require at least one filter") }
-        var families = Set<String>()
+        var families = Set<SmartListClear>()
         for filter in filters {
-            let family: String
+            guard let family = filter.family else { throw Failure(.unsupported, "Unknown smart filters are read-only") }
+            guard families.insert(family).inserted else { throw Failure(.invalidInput, "Duplicate smart-filter family \(family.rawValue)") }
             switch filter {
-            case .unknown: throw Failure(.unsupported, "Unknown smart filters are read-only")
-            case .tags(let values, _): family = "tags"; try tags(values)
+            case .tags(let values, _): try tags(values)
             case .priorities(let values):
-                family = "priorities"
                 guard !values.contains(.none) else { throw Failure(.invalidInput, "Smart-filter priorities must be low, medium or high") }
             case .date(.range(let from, let before)):
-                family = "date"
                 guard from != nil || before != nil else { throw Failure(.invalidInput, "Date range needs a bound") }
-                if let from { try date(from) }; if let before { try date(before) }
+                try [from, before].compactMap { $0 }.forEach(date)
                 if let from, let before, from >= before { throw Failure(.invalidInput, "Empty date range") }
             case .date(.relative(let past, let future, let unit)):
-                family = "date"
                 guard past >= 0, future >= 0, (past > 0) != (future > 0), unit != .minutes else {
                     throw Failure(.invalidInput, "Relative range requires one positive direction and hour/day/week/month units")
                 }
-            case .date: family = "date"
-            case .flagged: family = "flagged"
-            case .lists: family = "lists"
-            case .location: family = "location"
+            default: break
             }
-            guard families.insert(family).inserted else { throw Failure(.invalidInput, "Duplicate smart-filter family \(family)") }
         }
     }
 }

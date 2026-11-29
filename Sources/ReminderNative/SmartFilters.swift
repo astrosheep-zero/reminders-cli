@@ -18,16 +18,13 @@ enum SmartFilters {
         .none: ["noLocation": ""], .gettingInCar: ["vehicle": "connected"], .gettingOutOfCar: ["vehicle": "disconnected"]
     ]
 
-    static func changes(_ patch: SmartListPatch, clear: [SmartListClear]) throws -> [String: Any] {
-        try patch.validate(clear: clear)
-        var result: [String: Any] = [:]
-        if let name = patch.name { result["name"] = name }
-        if let color = patch.color { result["color"] = try Translation.color(color) }
-        if let icon = patch.icon { result["icon"] = icon }
-        for field in clear { result[field.rawValue] = NSNull() }
-        if patch.match != nil || patch.filters != nil {
-            guard let match = patch.match, let filters = patch.filters else { throw Failure(.invalidInput, "Smart-filter edit requires Core's merged definition") }
-            result["filterData"] = try data(filters, match: match)
+    static func changes(_ patch: SmartListPatch, clear: [SmartListClear], current: SmartList) throws -> [String: Any] {
+        let merged = try patch.applying(to: current, clear: clear)
+        let appearances: [String: Any?] = ["name": patch.name, "color": try Translation.color(patch.color), "icon": patch.icon]
+        var result = appearances.compactMapValues { $0 }
+        for field in clear where field == .color || field == .icon { result[field.rawValue] = NSNull() }
+        if patch.match != nil || !patch.filters.isEmpty || clear.contains(where: { $0 != .color && $0 != .icon }) {
+            result["filterData"] = try data(merged.filters, match: merged.match)
         }
         return result
     }
@@ -59,24 +56,15 @@ enum SmartFilters {
         guard parts.count == 3 else { return nil }
         return CalendarDate(parts[2], parts[1], parts[0])
     }
-    static func shifted(_ day: CalendarDate, by days: Int) throws -> CalendarDate {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        guard let start = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day)),
-              let shifted = calendar.date(byAdding: .day, value: days, to: start) else { throw Failure(.invalidInput, "Invalid smart-filter date") }
-        let c = calendar.dateComponents([.year, .month, .day], from: shifted)
-        return CalendarDate(c.year!, c.month!, c.day!)
-    }
     static func storedDate(_ filter: DateFilter) throws -> [String: Any] {
         switch filter {
         case .none: return ["noDate": ""]
         case .any: return ["any": ""]
         case .range(let from, let before):
-            switch (from, before) {
-            case (.some(let from), .some(let before)): return ["dateRange": [storedDay(from), storedDay(try shifted(before, by: -1))]]
-            case (.some(let from), nil): return ["afterDate": storedDay(try shifted(from, by: -1))]
-            case (nil, .some(let before)): return ["beforeDate": storedDay(before)]
-            case (nil, nil): throw Failure(.invalidInput, "Date range needs a bound")
-            }
+            if let from, let before { return ["dateRange": [storedDay(from), storedDay(try before.addingDays(-1))]] }
+            if let from { return ["afterDate": storedDay(try from.addingDays(-1))] }
+            if let before { return ["beforeDate": storedDay(before)] }
+            throw Failure(.invalidInput, "Date range needs a bound")
         case .relative(let past, let future, let unit):
             return ["relativeRange": ["direction": past > 0 ? "inPast" : "inNext", "magnitude": String(max(past, future)), "units": String(unit.rawValue.dropLast()), "includePastDue": false]]
         }
@@ -127,10 +115,10 @@ enum SmartFilters {
         if object["noDate"] as? String == "" { return .some(.none) }
         if object["any"] as? String == "" { return .some(.any) }
         if let before = day(object["beforeDate"]) { return .range(from: nil, before: before) }
-        if let after = day(object["afterDate"]) { return .range(from: try shifted(after, by: 1), before: nil) }
-        if let on = day(object["onDate"]) { return .range(from: on, before: try shifted(on, by: 1)) }
+        if let after = day(object["afterDate"]) { return .range(from: try after.addingDays(1), before: nil) }
+        if let on = day(object["onDate"]) { return .range(from: on, before: try on.addingDays(1)) }
         if let range = object["dateRange"] as? [String], range.count == 2, let from = day(range[0]), let through = day(range[1]) {
-            return .range(from: from, before: try shifted(through, by: 1))
+            return .range(from: from, before: try through.addingDays(1))
         }
         if let range = object["relativeRange"] as? [String: Any], Set(range.keys) == ["direction", "magnitude", "units", "includePastDue"],
            range["includePastDue"] as? Bool == false, let text = range["magnitude"] as? String, let magnitude = Int(text), magnitude > 0,

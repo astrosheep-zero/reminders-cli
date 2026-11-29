@@ -98,9 +98,7 @@ enum Translation {
         let id: String = try value(raw, "id"), after: Bool = try value(raw, "after")
         return after ? .after(id) : .before(id)
     }
-    static func position(_ position: Position) -> [String: Any] {
-        switch position { case .before(let id): ["id": id, "after": false]; case .after(let id): ["id": id, "after": true] }
-    }
+    static func position(_ position: Position) -> [String: Any] { ["id": position.neighborID, "after": position.isAfter] }
     static func reminder(_ raw: [String: Any]) throws -> Reminder {
         let number: Int = try value(raw, "priority")
         guard let priority = priorities.first(where: { $0.value == number })?.key else { throw Failure(.unsupported, "Unknown native priority \(number)") }
@@ -113,30 +111,23 @@ enum Translation {
             }
             return EarlyAlert(before: -pair[1], unit: units[pair[0]])
         }
-        let contact = raw["contact"] as? [String: Any]
-        let f = try ReminderFields(title: value(raw, "title"), listID: value(raw, "listID"), notes: raw["notesAsString"] as? String,
+        let images: [[String: Any]] = try value(raw, "images")
+        return try Reminder(id: value(raw, "id"), title: value(raw, "title"), listID: value(raw, "listID"), notes: raw["notesAsString"] as? String,
             due: (raw["dueDateComponents"] as? DateComponents).map(date), start: (raw["startDateComponents"] as? DateComponents).map(date),
-            recurrence: (raw["repeat"] as? [String: Any]).map(recurrence), earlyAlerts: alerts,
+            recurrence: (raw["repeat"] as? [String: Any]).map(recurrence), alerts: alerts,
             location: (raw["location"] as? [String: Any]).map(location),
-            contact: contact.map { try ContactAlert(phones: value($0, "phones"), emails: value($0, "emails")) }, url: urls.first,
+            contact: (raw["contact"] as? [String: Any]).map { try ContactAlert(phones: value($0, "phones"), emails: value($0, "emails")) }, url: urls.first,
             priority: priority, flagged: value(raw, "flagged"), urgent: value(raw, "urgent"), completed: value(raw, "completed"),
             tags: value(raw, "tags"), parentID: raw["parentID"] as? String, sectionID: raw["sectionID"] as? String,
-            position: position(raw["position"] as? [String: Any]), assigneeID: raw["assigneeID"] as? String)
-        let images: [[String: Any]] = try value(raw, "images")
-        return try Reminder(id: value(raw, "id"), fields: f, images: images.map { image in
-            try ImageAttachment(id: value(image, "id"), fileName: value(image, "fileName"), contentType: value(image, "type"),
-                byteCount: value(image, "size"))
-        }, childIDs: value(raw, "childIDs"), creationDate: raw["creationDate"] as? Date,
+            position: position(raw["position"] as? [String: Any]), assigneeID: raw["assigneeID"] as? String,
+            images: images.map { image in
+                try ImageAttachment(id: value(image, "id"), fileName: value(image, "fileName"), contentType: value(image, "type"), byteCount: value(image, "size"))
+            }, childIDs: value(raw, "childIDs"), creationDate: raw["creationDate"] as? Date,
             lastModifiedDate: raw["lastModifiedDate"] as? Date, completionDate: raw["completionDate"] as? Date)
     }
-    static func creationFields(_ fields: ReminderFields) throws -> [String: Any] {
-        try changes(draft: fields)
-    }
-    static func patch(_ patch: ReminderPatch) throws -> [String: Any] {
-        try changes(patch)
-    }
+    static func creationFields(_ draft: ReminderDraft) throws -> [String: Any] { try patch(ReminderPatch(), draft: draft) }
     /// One field map for creation and sparse patches; nil draft values stay absent.
-    private static func changes(_ patch: ReminderPatch = ReminderPatch(), draft: ReminderFields? = nil) throws -> [String: Any] {
+    static func patch(_ patch: ReminderPatch, draft: ReminderDraft? = nil) throws -> [String: Any] {
         var result: [String: Any] = [:]
         func apply<T>(_ key: String, _ change: Change<T>, _ initial: T?, clear: Any = NSNull(), encode: (T) throws -> Any = { $0 }) rethrows {
             switch change {
@@ -156,7 +147,7 @@ enum Translation {
         apply("due", patch.due, draft?.due, encode: components)
         apply("start", patch.start, draft?.start, encode: components)
         try apply("repeat", patch.recurrence, draft?.recurrence, encode: recurrence)
-        try apply("early", patch.earlyAlerts, draft?.earlyAlerts, clear: [[Int]]()) { alerts in
+        try apply("early", patch.alerts, draft?.alerts, clear: [[Int]]()) { alerts in
             try alerts.map { alert in
                 guard let unit = units.firstIndex(of: alert.unit), alert.before >= 0 else { throw Failure(.invalidInput, "Invalid early reminder") }
                 return [unit, -alert.before]
@@ -174,7 +165,7 @@ enum Translation {
         if !patch.removeImageIDs.isEmpty { result["removeImages"] = patch.removeImageIDs }
         return result
     }
-    static func listFields(_ fields: ListFields) throws -> [String: Any] {
+    static func listFields(_ fields: ListDraft) throws -> [String: Any] {
         var result: [String: Any] = ["name": fields.name, "pinned": fields.pinned, "groceries": fields.kind == .groceries,
             "sorting": sorts[fields.sort]!, "groupID": fields.groupID as Any? ?? NSNull(), "icon": fields.icon as Any? ?? NSNull()]
         result["color"] = try color(fields.color) as Any? ?? NSNull()
@@ -198,17 +189,15 @@ enum Translation {
     }
     static func list(_ raw: [String: Any], defaultID: String) throws -> ReminderList {
         let nativeSort = raw["sorting"] as? String ?? "default"
-        let sort: ListSort
-        if nativeSort == "default" { sort = .manual }
-        else if let known = sorts.first(where: { $0.value == nativeSort })?.key { sort = known }
-        else { throw Failure(.unsupported, "Native list sorting \(nativeSort) cannot be represented") }
-        let f = try ListFields(name: value(raw, "name"), color: color(raw["color"] as? [String: Any]),
-            icon: raw["icon"] as? String, groupID: raw["groupID"] as? String, pinned: value(raw, "pinned"),
-            kind: (value(raw, "groceries") as Bool) ? .groceries : .standard, sort: sort,
-            position: position(raw["position"] as? [String: Any]))
+        guard let sort = nativeSort == "default" ? .manual : sorts.first(where: { $0.value == nativeSort })?.key else {
+            throw Failure(.unsupported, "Native list sorting \(nativeSort) cannot be represented")
+        }
         let members: [[String: Any]] = try value(raw, "members")
         let id: String = try value(raw, "id")
-        return try ReminderList(id: id, fields: f, isDefault: id.caseInsensitiveCompare(defaultID) == .orderedSame,
+        return try ReminderList(id: id, name: value(raw, "name"), color: color(raw["color"] as? [String: Any]),
+            icon: raw["icon"] as? String, groupID: raw["groupID"] as? String, pinned: value(raw, "pinned"),
+            kind: (value(raw, "groceries") as Bool) ? .groceries : .standard, sort: sort,
+            position: position(raw["position"] as? [String: Any]), isDefault: id.caseInsensitiveCompare(defaultID) == .orderedSame,
             members: members.filter { ($0["status"] as? Int) == 1 }.map { try Member(id: value($0, "id"), name: value($0, "name"), isCurrentUser: value($0, "me")) })
     }
 }

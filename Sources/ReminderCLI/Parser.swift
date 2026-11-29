@@ -34,7 +34,7 @@ enum CLIParser {
         case "setup": request = .worker(.setup)
         case "doctor": request = .worker(.doctor)
         case "batch":
-            let path = input.take("file")
+            let path = try input.take("file")
             try input.finish(0...0)
             let commands = try batchCommands(readBounded(path, stdin: stdin, label: "Batch input"))
             if !wantsJSON, commands.contains(where: { if case .image = $0 { true } else { false } }) {
@@ -42,7 +42,7 @@ enum CLIParser {
             }
             request = .worker(.operations(commands, batchMode: true))
         default:
-            out = name == "image" ? input.take("out") : nil
+            out = name == "image" ? try input.take("out") : nil
             if let out { try Validation.name(out) }
             else if name == "image", !wantsJSON { throw invalid("Use image --out <path> or --json") }
             request = .worker(.operations(try commands(name, &input, attachments: AttachmentBudget()), batchMode: false))
@@ -68,13 +68,13 @@ enum CLIParser {
             if name == "add" {
                 let patch = try a.reminderPatch(attachments: attachments, targets: ids.count, edit: false)
                 result = try ids.map { title in
-                    let fields = try patch.applying(to: ReminderFields(title: title, listID: ""))
-                    try Validation.fields(fields, images: patch.addImages, listRequired: false)
-                    return .create(ReminderDraft(fields: fields, images: patch.addImages))
+                    let draft = try patch.draft(title: title)
+                    try Validation.reminder(draft, listRequired: false)
+                    return .create(draft)
                 }
             } else if name == "show" { result = ids.map(Command.show) }
             else if name == "restore" {
-                let list = a.take("list")
+                let list = try a.take("list")
                 result = ids.map { .restore(id: $0, list: list) }
             } else {
                 let version = try a.version()
@@ -98,15 +98,21 @@ enum CLIParser {
 
 struct Arguments {
     private(set) var positionals: [String]
-    private var values: [String: [String]] = [:]
-    static let multi: Set<String> = ["tag", "exclude-tag", "clear", "alert", "image", "remove-image", "contact-phone", "contact-email"]
-    static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes"]
+    private var values: [String: [BatchValue]] = [:]
+    private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes"]
     static func key(_ flag: String) -> String {
-        ["tags": "tag", "exclude-tags": "exclude-tag", "no-location": "has-location", "no-due": "has-due"][flag] ?? flag
+        ["tags": "tag", "exclude-tags": "exclude-tag", "alerts": "alert", "priorities": "priority", "lists": "list",
+         "no-location": "has-location", "no-due": "has-due", "no-completed": "completed", "no-flagged": "flagged",
+         "no-urgent": "urgent", "no-pinned": "pinned", "no-repeating": "repeating"][flag] ?? flag
     }
-    mutating func insert(_ key: String, _ items: [String]) throws {
-        guard Self.multi.contains(key) || values[key] == nil else { throw invalid("Duplicate or conflicting --\(key)") }
-        values[key, default: []] += items
+    mutating func insert(_ flag: String, _ value: BatchValue) throws {
+        let key = Self.key(flag), negative = flag.hasPrefix("no-")
+        if Self.switches.contains(key) {
+            guard case .bool(let enabled) = value, !negative || enabled else { throw invalid("Invalid boolean for --\(flag)") }
+            values[key, default: []].append(.bool(!negative && enabled))
+        } else {
+            values[key, default: []].append(value)
+        }
     }
     init(positionals: [String]) throws {
         try positionals.forEach(Validation.name)
@@ -127,42 +133,64 @@ struct Arguments {
             let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard token == "-y" || token.hasPrefix("--") else { throw invalid("Unknown option \(token)") }
             let flag = token == "-y" ? "yes" : String(parts[0].dropFirst(2))
-            let negative = flag.hasPrefix("no-")
-            let key = Self.key(["no-completed", "no-flagged", "no-urgent", "no-pinned", "no-repeating"].contains(flag) ? String(flag.dropFirst(3)) : flag)
-            if Self.switches.contains(key) {
+            if Self.switches.contains(Self.key(flag)) {
                 guard parts.count == 1 else { throw invalid("Invalid switch \(token)") }
-                try insert(key, [negative ? "false" : "true"])
+                try insert(flag, .bool(true))
             } else {
                 guard let value = parts.count == 2 ? String(parts[1]) : args.popFirst(), !value.hasPrefix("--") || parts.count == 2 else {
                     throw invalid("Missing value for --\(flag)")
                 }
-                try insert(key, [value])
+                try insert(flag, .string(value))
             }
         }
         try positionals.forEach(Validation.name)
     }
 
-    mutating func take(_ key: String) -> String? { values.removeValue(forKey: key)?.first }
+    private mutating func scalar<T>(_ key: String, _ parse: (BatchValue) -> T?) throws -> T? {
+        guard let items = values.removeValue(forKey: key) else { return nil }
+        guard items.count == 1 else { throw invalid("Duplicate or conflicting --\(key)") }
+        guard let value = parse(items[0]) else { throw invalid("Invalid --\(key)") }
+        return value
+    }
+    mutating func take(_ key: String) throws -> String? { try typed(key, { $0 }) }
+    mutating func typed<T>(_ key: String, _ parse: (String) -> T?) throws -> T? {
+        try scalar(key) { $0.string.flatMap(parse) }
+    }
+    mutating func int(_ key: String) throws -> Int? { try scalar(key, \.integer) }
+    mutating func decimal(_ key: String) throws -> Double? { try scalar(key, \.decimal) }
+    mutating func bool(_ key: String) throws -> Bool? { try scalar(key) { if case .bool(let value) = $0 { value } else { nil } } }
     mutating func require(_ key: String) throws -> String {
-        guard let value = take(key), !value.isEmpty else { throw invalid("--\(key) is required") }
+        guard let value = try take(key) else { throw invalid("--\(key) is required") }
+        try Validation.name(value)
         return value
     }
     mutating func version() throws -> String? {
-        guard let value = take("expect-version") else { return nil }
+        guard let value = try take("expect-version") else { return nil }
         guard !value.isEmpty else { throw invalid("--expect-version must not be empty") }
         return value
     }
-    mutating func list(_ key: String) throws -> [String] {
-        let parts = (values.removeValue(forKey: key) ?? []).flatMap { $0.components(separatedBy: ",") }
+    mutating func many(_ key: String) throws -> [String] {
+        try (values.removeValue(forKey: key) ?? []).flatMap { item in
+            if case .strings(let strings) = item, !strings.isEmpty, !strings.contains("") { return strings }
+            if let text = item.string, !text.isEmpty { return [text] }
+            throw invalid("Expected non-empty text in --\(key)")
+        }
+    }
+    mutating func csv(_ key: String) throws -> [String] {
+        let parts = try many(key).flatMap { $0.components(separatedBy: ",") }
         guard !parts.contains("") else { throw invalid("Empty item in --\(key)") }
         return parts
     }
-    mutating func typed<T>(_ key: String, _ parse: (String) -> T?) throws -> T? {
-        guard let text = take(key) else { return nil }
-        guard let value = parse(text) else { throw invalid("Invalid --\(key): \(text)") }
-        return value
+    mutating func csvIntegers(_ key: String) throws -> [Int] {
+        if let items = values[key], items.count == 1, case .ints(let ints) = items[0], !ints.isEmpty {
+            values.removeValue(forKey: key)
+            return ints
+        }
+        return try csv(key).map {
+            guard let n = Int($0) else { throw invalid("Invalid --\(key): \($0)") }
+            return n
+        }
     }
-    mutating func bool(_ key: String) -> Bool? { take(key).map { $0 == "true" } }
     func target(count: Int = 1) throws -> String {
         guard positionals.count == count else { throw invalid("Expected \(count) positional argument(s)") }
         return positionals[0]

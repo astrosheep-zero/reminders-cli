@@ -132,9 +132,9 @@ struct NativeBackendTests {
         #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).status == .ok)
         #expect(bridge.smartUpdates.count == 1); #expect(Set(bridge.smartUpdates[0].1.keys) == ["filterData"])
         var read = try SmartFilters.decode(bridge.smartRows[0])
-        #expect(read.match == .any); #expect(read.filters == [.lists([list])]); #expect(read.icon == "star")
+        #expect(read.match == .any); #expect(read.filters == [.flagged(true), .lists([list])]); #expect(read.icon == "star")
         patch = SmartListPatch(); patch.match = .all
-        #expect(engine.execute(.smartList(.update(root, patch, clear: []))).status == .ok)
+        #expect(engine.execute(.smartList(.update(root, patch, clear: [.flagged]))).status == .ok)
         #expect(bridge.smartUpdates.count == 2); #expect(Set(bridge.smartUpdates[1].1.keys) == ["filterData"])
         read = try SmartFilters.decode(bridge.smartRows[0])
         #expect(read.match == .all); #expect(read.filters == [.lists([list])]); #expect(read.name == "Smart")
@@ -247,12 +247,46 @@ struct NativeBackendTests {
         #expect(try backend(bridge).catalog([.lists]).lists.count == 1)
         #expect(throws: Failure.self) { try backend(bridge).catalog([.smartLists]) }
     }
+    @Test func postCriteriaApplyBeforePaginationOnNativeSearchAndTagOnlyPaths() throws {
+        let bridge = OfflineBridge(), backend = backend(bridge)
+        var low = row(root), morning = row(list), allDay = row(child)
+        low["priority"] = 9
+        morning["priority"] = 1
+        allDay["priority"] = 1
+        let day = CalendarDate(2030, 2, 3)
+        morning["dueDateComponents"] = DateComponents(year: 2030, month: 2, day: 3, hour: 9, minute: 30)
+        allDay["dueDateComponents"] = DateComponents(year: 2030, month: 2, day: 3)
+        bridge.queryRows = [low, morning, allDay]
+        var query = ReminderQuery()
+        query.priority = .high
+        query.due = .date(day)
+        query.limit = 1
+        query.offset = 1
+        #expect(try backend.find(query).map(\.id) == [child])
+        #expect(bridge.searchPage?.0 == Int(Int32.max) && bridge.searchPage?.1 == 0)
+        #expect(bridge.searchCriteria.contains { $0["base"] as? String == "hasDueDate" && $0["arg0"] as? Bool == true })
+        query.offset = 0
+        query.due = try ReminderDate(iso8601: "2030-02-03T09:30")
+        #expect(try backend.find(query).map(\.id) == [list])
+        query.due = nil
+        query.dueFrom = .date(day)
+        query.dueBefore = try ReminderDate(iso8601: "2030-02-03T09:30")
+        #expect(try backend.find(query).map(\.id) == [child])
+        query.dueFrom = nil
+        query.dueBefore = nil
+        query.includeCompleted = true
+        query.tags = ["work"]
+        query.offset = 1
+        bridge.selectedTagIDs = [root, list, child]
+        #expect(try backend.find(query).map(\.id) == [child])
+        #expect(bridge.readBatches == [[root, list, child]])
+    }
     @Test func completionCriterionHasThreeStatesAndExplicitCompletedTakesPrecedence() throws {
         let bridge = OfflineBridge(), backend = backend(bridge)
         bridge.queryRows = [row(root, completed: true)]
         for (includeCompleted, completed, expected): (Bool, Bool?, Bool?) in [(false, nil, false), (true, nil, nil), (false, true, true), (true, false, false)] {
             var query = ReminderQuery(); query.includeCompleted = includeCompleted; query.completed = completed
-            #expect(try backend.find(query).first?.fields.completed == true)
+            #expect(try backend.find(query).first?.completed == true)
             let criteria = bridge.searchCriteria.filter { $0["base"] as? String == "isCompleted" }
             #expect(criteria.count == (expected == nil ? 0 : 1))
             #expect(criteria.first?["arg0"] as? Bool == expected)
@@ -314,11 +348,11 @@ struct NativeBackendTests {
     }
     @Test func tagReceiptUsesRequestSelectionNotAnEarlierSnapshot() throws {
         let bridge = OfflineBridge(); bridge.receipt = [child]; bridge.rows[child] = row(child)
-        let result = try backend(bridge).tag(.rename("work", name: "job"))
+        let result = try backend(bridge).tag(.update("work", name: "job"))
         #expect(result.affectedIDs == [child])
         #expect(bridge.reminderListReads == 0)
         bridge.tagSelection = [root]
-        do { _ = try backend(bridge).tag(.rename("work", name: "job")); Issue.record("Different same-sized receipt must fail") }
+        do { _ = try backend(bridge).tag(.update("work", name: "job")); Issue.record("Different same-sized receipt must fail") }
         catch let failure as Failure {
             #expect(failure.code == .outcomeUnknown)
             #expect(Set(failure.affectedIDs) == [root, child])
@@ -327,7 +361,7 @@ struct NativeBackendTests {
     @Test func creationIncludesAllRequestOwnedAffectedIDs() throws {
         let bridge = OfflineBridge(); bridge.receipt = [root, child]
         bridge.rows[root] = row(root); bridge.rows[child] = row(child)
-        let result = try backend(bridge).createReminder(ReminderDraft(fields: ReminderFields(title: "Task", listID: list)))
+        let result = try backend(bridge).createReminder(ReminderDraft(title: "Task", listID: list))
         #expect(Set(result.affectedIDs) == [root, child])
     }
     @Test func independentlyDeletedChildRestorePreservesActiveParent() throws {
@@ -337,7 +371,7 @@ struct NativeBackendTests {
             var parent = self.row(self.root); parent["childIDs"] = [self.child]; bridge.rows[self.root] = parent
         }
         let result = try backend(bridge).restoreReminder(id: child, listID: list, knownChildIDs: [], parentID: root)
-        #expect(result.reminders.first(where: { $0.id == child })?.fields.parentID == root)
+        #expect(result.reminders.first(where: { $0.id == child })?.parentID == root)
         #expect(Set(result.affectedIDs) == [child, root])
         #expect(bridge.savedIDs == [child])
         #expect(bridge.savedParentID == root)

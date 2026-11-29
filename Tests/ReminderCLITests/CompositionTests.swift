@@ -5,24 +5,24 @@ import ReminderRuntime
 @testable import ReminderCLI
 
 private final class FixtureBackend: ReminderBackend {
-    var items = ["A": Reminder(id: "A", fields: ReminderFields(title: "A", listID: "fixture-list"))]
+    var items = ["A": Reminder(id: "A", title: "A", listID: "fixture-list")]
     var calls: [String] = []
     var saves: [String] = []
     var failSave: String?
     var removed: [String: Reminder] = [:]
     func checkSupport(for command: Command) throws {}
     func catalog(_ scopes: Set<CatalogScope>, listID: String?) throws -> Catalog {
-        Catalog(lists: [ReminderList(id: "fixture-list", fields: ListFields(name: "Inbox"), isDefault: true)])
+        Catalog(lists: [ReminderList(id: "fixture-list", name: "Inbox", isDefault: true)])
     }
     func reminder(id: String) throws -> Reminder? { calls.append(id); return items[id] }
-    func reminders(matchingTitle: String) throws -> [Reminder] { items.values.filter { $0.fields.title == matchingTitle } }
+    func reminders(matchingTitle: String) throws -> [Reminder] { items.values.filter { $0.title == matchingTitle } }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
-        let id = draft.fields.title
-        items[id] = Reminder(id: id, fields: draft.fields)
+        let id = draft.title
+        items[id] = Reminder(id: id, title: draft.title, listID: draft.listID)
         return try saved(id)
     }
     func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
-        items[id]!.fields = try patch.applying(to: items[id]!.fields)
+        items[id] = try patch.applying(to: items[id]!)
         return try saved(id)
     }
     private func saved(_ id: String) throws -> MutationResult {
@@ -96,7 +96,7 @@ struct CompositionTests {
         #expect(body.kind == .batch && body.completedCount == 2 && body.totalCount == 4)
         #expect(body.items?.map(\.status) == [.ok, .ok, .unknown])
         #expect(body.items?.map(\.mutated) == [true, false, true])
-        #expect(body.items?[1].result?.reminders?.first?.fields.completed == true)
+        #expect(body.items?[1].result?.reminders?.first?.completed == true)
         #expect(body.items?[2].error?.underlyingCode == .backend)
     }
     @Test func markerErrorCannotBecomeDefiniteFailure() throws {

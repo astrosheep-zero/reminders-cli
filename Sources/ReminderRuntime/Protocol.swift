@@ -68,29 +68,28 @@ public struct RuntimeReply: Sendable {
     public let waitedForTerminationGrace: Bool
 }
 
+/// Compare to the number of decoded members to detect keys collapsed by a JSON dictionary decoder.
+package func jsonMemberCount(_ data: Data) -> Int {
+    var quoted = false
+    var escaped = false
+    var count = 0
+    for byte in data {
+        if escaped { escaped = false }
+        else if quoted && byte == 92 { escaped = true }
+        else if byte == 34 { quoted.toggle() }
+        else if !quoted && byte == 58 { count += 1 }
+    }
+    return count
+}
+
 enum Frame {
     case hello(String), request(String), mutationStarted, result(String)
 
     static func decode(_ data: Data) throws -> Frame {
         guard data.count <= RuntimeLimits.frameBytes,
-              let object = try? JSONDecoder().decode([String: String].self, from: data) else {
-            throw RuntimeIssue.invalidFrame
-        }
-        // Dictionaries collapse duplicate keys. For an object of strings, counting
-        // colons outside strings detects duplicates, including escaped spellings.
-        var quoted = false
-        var escaped = false
-        var fields = 0
-        for byte in data {
-            if quoted {
-                if escaped { escaped = false }
-                else if byte == 92 { escaped = true }
-                else if byte == 34 { quoted = false }
-            } else if byte == 34 { quoted = true }
-            else if byte == 58 { fields += 1 }
-        }
-        guard fields == object.count else { throw RuntimeIssue.invalidFrame }
-        switch (object["type"], fields, object["buildID"], object["payload"]) {
+              let object = try? JSONDecoder().decode([String: String].self, from: data),
+              jsonMemberCount(data) == object.count else { throw RuntimeIssue.invalidFrame }
+        switch (object["type"], object.count, object["buildID"], object["payload"]) {
         case ("hello", 2, let id?, nil): return .hello(id)
         case ("request", 2, nil, let payload?): return .request(payload)
         case ("result", 2, nil, let payload?): return .result(payload)

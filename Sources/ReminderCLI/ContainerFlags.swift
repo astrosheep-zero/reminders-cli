@@ -6,59 +6,58 @@ extension Arguments {
         switch name {
         case "lists", "sections", "groups", "tags", "smart-lists", "templates":
             let scope = name == "smart-lists" ? CatalogScope.smartLists : CatalogScope(rawValue: name)!
-            let list = scope == .sections ? take("list") : nil
+            let list = scope == .sections ? try take("list") : nil
             try finish(0...0)
             return .catalog(scope, list: list)
         case "lists add", "lists edit":
             let target = try target()
             var patch = ListPatch()
-            patch.color = take("color")
-            patch.icon = take("icon")
-            patch.groupID = take("group")
-            patch.pinned = bool("pinned")
+            patch.color = try take("color")
+            patch.icon = try take("icon")
+            patch.groupID = try take("group")
+            patch.pinned = try bool("pinned")
             patch.kind = try typed("kind", ListKind.init(rawValue:))
             patch.sort = try typed("sort", ListSort.init(rawValue:))
             patch.position = try position()
             if name == "lists add" {
-                return .list(.create(ListFields(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
+                return .list(.create(ListDraft(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
                     pinned: patch.pinned ?? false, kind: patch.kind ?? .standard, sort: patch.sort ?? .manual, position: patch.position)))
             }
-            patch.name = take("name")
+            patch.name = try take("name")
             let clear = try clearFields { ListClear(rawValue: $0 == "group" ? "groupID" : $0) }
             try patch.validate(clear: clear)
             return .list(.update(target, patch, clear: clear))
         case "sections add", "sections edit":
             let target = try target(), list = try require("list"), position = try position()
             if name == "sections add" { return .section(.create(list: list, name: target, position: position)) }
-            let patch = SectionPatch(name: take("name"), position: position)
+            let patch = try SectionPatch(name: take("name"), position: position)
             try patch.validate()
             return .section(.update(list: list, section: target, patch: patch))
         case "groups add": return .group(.create(try target()))
-        case "groups rename": return try .group(.rename(target(count: 2), name: positionals[1]))
-        case "tags rename": return try .tag(.rename(target(count: 2), name: positionals[1]))
+        case "groups edit": return try .group(.update(target(), name: require("name")))
+        case "tags edit":
+            let newName = try require("name")
+            try Validation.tags([newName])
+            return try .tag(.update(target(), name: newName))
         case "smart-lists add", "smart-lists edit":
             let target = try target()
             var patch = SmartListPatch()
-            patch.color = take("color")
-            patch.icon = take("icon")
+            patch.color = try take("color")
+            patch.icon = try take("icon")
             patch.match = try typed("match", MatchMode.init(rawValue:))
-            if let text = take("filters") {
-                do { patch.filters = try JSONDecoder().decode([SmartFilter].self, from: Data(text.utf8)) }
-                catch { throw invalid("Invalid --filters: \(error)") }
-            }
+            patch.filters = try smartFilters()
             if name == "smart-lists add" {
-                guard let filters = patch.filters else { throw invalid("--filters is required") }
-                try Validation.filters(filters)
-                return .smartList(.create(SmartListDraft(name: target, color: patch.color, icon: patch.icon, match: patch.match ?? .all, filters: filters)))
+                try Validation.filters(patch.filters)
+                return .smartList(.create(SmartListDraft(name: target, color: patch.color, icon: patch.icon, match: patch.match ?? .all, filters: patch.filters)))
             }
-            patch.name = take("name")
-            let clear = try clearFields(SmartListClear.init(rawValue:))
+            patch.name = try take("name")
+            let clear = try clearFields { SmartListClear(rawValue: ["tag": "tags", "due": "date", "priority": "priorities", "list": "lists"][$0] ?? $0) }
             try patch.validate(clear: clear)
             return .smartList(.update(target, patch, clear: clear))
         case "templates add": return try .template(.create(name: target(), list: require("from-list"), includeCompleted: bool("include-completed") ?? false))
         case "templates use": return try .template(.use(target(), newListName: take("name")))
         case "lists delete", "lists clear-completed", "sections delete", "groups delete", "tags delete", "smart-lists delete", "templates delete":
-            guard bool("yes") == true else { throw invalid("\(name) requires -y or --yes") }
+            guard try bool("yes") == true else { throw invalid("\(name) requires -y or --yes") }
             let target = try target()
             switch name {
             case "lists delete": return .list(.delete(target, confirmed: true))
@@ -73,8 +72,45 @@ extension Arguments {
         }
     }
 
+    private mutating func smartFilters() throws -> [SmartFilter] {
+        var filters: [SmartFilter] = []
+        let tags = try csv("tag"), match = try typed("tag-match", MatchMode.init(rawValue:))
+        guard match == nil || !tags.isEmpty else { throw invalid("--tag-match requires --tag") }
+        if !tags.isEmpty { filters.append(.tags(tags, match: match ?? .all)) }
+        if let date = try smartDate() { filters.append(.date(date)) }
+        let priorities = try csv("priority").map { text in
+            guard let value = Priority(rawValue: text), value != .none else { throw invalid("Expected low, medium, or high priority: \(text)") }
+            return value
+        }
+        if !priorities.isEmpty { filters.append(.priorities(priorities)) }
+        if let flagged = try bool("flagged") { filters.append(.flagged(flagged)) }
+        let lists = try many("list")
+        if !lists.isEmpty { filters.append(.lists(lists)) }
+        let location = try bool("has-location"), car = try typed("car", { ["in": LocationFilter.gettingInCar, "out": .gettingOutOfCar][$0] })
+        guard location == nil || (location == false && car == nil) else { throw invalid("Smart lists accept either --no-location or --car in|out") }
+        if location == false { filters.append(.location(.none)) }
+        if let car { filters.append(.location(car)) }
+        return filters
+    }
+
+    private mutating func smartDate() throws -> DateFilter? {
+        let has = try bool("has-due"), day = try take("due").map(CalendarDate.init(iso8601:))
+        let from = try take("due-from").map(CalendarDate.init(iso8601:)), before = try take("due-before").map(CalendarDate.init(iso8601:))
+        let future = try take("due-in"), past = try take("due-past")
+        let modes = [has != nil, day != nil, from != nil || before != nil, future != nil, past != nil]
+        guard modes.filter({ $0 }).count <= 1 else { throw invalid("Choose one smart-list due-date mode") }
+        if let has { return has ? .some(.any) : .some(.none) }
+        if let day { return .range(from: day, before: try day.addingDays(1)) }
+        if from != nil || before != nil { return .range(from: from, before: before) }
+        if let text = future ?? past {
+            let offset = try Self.alertOffset(text, allowsMinutes: false)
+            return .relative(past: past == nil ? 0 : offset.before, future: future == nil ? 0 : offset.before, unit: offset.unit)
+        }
+        return nil
+    }
+
     private mutating func clearFields<T>(_ parse: (String) -> T?) throws -> [T] {
-        try list("clear").map { field in
+        try csv("clear").map { field in
             guard let value = parse(field) else { throw invalid("Unknown --clear field: \(field)") }
             return value
         }

@@ -1,12 +1,5 @@
-#!/bin/bash
+#!/usr/bin/env python3
 # Deliberately excluded from default verification. Requires a fresh, explicit opt-in.
-set -euo pipefail
-if [[ "${REMINDER_LIVE_SMOKE:-}" != 'I_UNDERSTAND_THIS_WRITES_TEST_DATA' ]]; then
-    echo 'Refusing live access. Read README.md, then set REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA.' >&2
-    exit 1
-fi
-cd "$(dirname "$0")/.."
-exec python3 - "${REMINDER_EXECUTABLE:-$PWD/dist/reminder}" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -14,7 +7,11 @@ import subprocess
 import sys
 import uuid
 
-executable = str(Path(sys.argv[1]).resolve(strict=True))
+if os.environ.get('REMINDER_LIVE_SMOKE') != 'I_UNDERSTAND_THIS_WRITES_TEST_DATA':
+    sys.exit('Refusing live access. Read README.md, then set REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA.')
+
+os.chdir(Path(__file__).resolve().parents[1])
+executable = str(Path(os.environ.get('REMINDER_EXECUTABLE') or 'dist/reminder').resolve(strict=True))
 run_id = str(uuid.uuid4())
 name = 'ReminderCLI-Smoke-' + run_id
 receipts = Path('dist') / ('live-smoke-' + run_id)
@@ -55,29 +52,29 @@ try:
         raise RuntimeError('Full access is not already granted. Smoke never calls setup.')
     created = run('lists', 'add', name)['mutation']
     lists = created.get('lists', [])
-    if len(lists) != 1 or lists[0]['fields']['name'] != name:
+    if len(lists) != 1 or lists[0]['name'] != name:
         raise RuntimeError('Missing run-owned list receipt; no name-based cleanup allowed')
     list_id = only_uuid(lists[0]['id'])
     (receipts / 'owned-list-id').write_text(list_id + '\n')
     created = run('add', 'Smoke fixture ' + run_id, '--list', list_id)['mutation']
     items = created.get('reminders', [])
-    if len(items) != 1 or items[0]['fields']['listID'].lower() != list_id.lower():
+    if len(items) != 1 or items[0]['listID'].lower() != list_id.lower():
         raise RuntimeError('Unexpected created reminder; stop without cleanup')
     item_id = only_uuid(items[0]['id'])
     item = reminder(run('show', item_id), item_id)
     run('edit', item_id, '--expect-version', item['version'], '--notes', 'isolated smoke fixture')
     item = reminder(run('show', item_id), item_id)
-    if item['fields'].get('notes') != 'isolated smoke fixture':
+    if item.get('notes') != 'isolated smoke fixture':
         raise RuntimeError('Edit readback mismatch')
     run('done', item_id, '--expect-version', item['version'])
     item = reminder(run('show', item_id), item_id)
-    if not item['fields']['completed']:
+    if not item['completed']:
         raise RuntimeError('Completion readback mismatch')
     run('delete', item_id, '--expect-version', item['version'])
     # Never enumerate/reconcile the user's global deleted journal as a smoke-test shortcut.
     run('restore', item_id, '--list', list_id)
     item = reminder(run('show', item_id), item_id)
-    if item['fields']['listID'].lower() != list_id.lower():
+    if item['listID'].lower() != list_id.lower():
         raise RuntimeError('Restore destination mismatch')
     run('delete', item_id, '--expect-version', item['version'])
     # Only the UUID returned for THIS run's newly created list is eligible for cleanup.
@@ -87,4 +84,3 @@ except Exception as error:
     print(str(error), file=sys.stderr)
     print('Stopped. Fixtures may remain; receipts retain exact owned IDs. No broad/name-only cleanup.', file=sys.stderr)
     sys.exit(1)
-PY

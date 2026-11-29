@@ -35,7 +35,7 @@ reminder lists
 
 ```sh
 reminder add '带充电器' '带护照' --list 旅行 --due 2030-05-09
-reminder find --list 旅行 --no-completed
+reminder find --list 旅行 --due 2030-05-09 --no-completed
 reminder edit '带充电器' --notes '再带一根备用线'
 ```
 

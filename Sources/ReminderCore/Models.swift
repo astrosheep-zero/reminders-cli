@@ -21,7 +21,16 @@ public struct CalendarDate: Codable, Sendable, Equatable, Comparable {
         self = day
     }
     public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
-    public func encode(to encoder: Encoder) throws { try ReminderDate.date(self).encode(to: encoder) }
+    public func encode(to encoder: Encoder) throws { try iso8601.encode(to: encoder) }
+    public func addingDays(_ days: Int) throws -> Self {
+        let calendar = Validation.civilCalendar
+        guard let shifted = calendar.date(byAdding: .day, value: days, to: try Validation.instant(self)) else {
+            throw Failure(.invalidInput, "Invalid civil date")
+        }
+        let parts = calendar.dateComponents([.era, .year, .month, .day], from: shifted)
+        guard parts.era == 1, (1...9999).contains(parts.year!) else { throw Failure(.invalidInput, "Civil date is out of range") }
+        return Self(parts.year!, parts.month!, parts.day!)
+    }
 }
 public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     case date(CalendarDate)
@@ -54,24 +63,22 @@ public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
         try Validation.date(self)
     }
     public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(iso8601)
-    }
+    public func encode(to encoder: Encoder) throws { try iso8601.encode(to: encoder) }
 }
 
 private enum TagKey: String, CodingKey {
     case kind, value, from, before, past, future, unit, match, key, payload, title, latitude, longitude, radius, address, when
 }
 
-private extension KeyedEncodingContainer where Key == TagKey {
-    mutating func tagged(_ kind: String, fields: (TagKey, (any Encodable)?)...) throws {
-        try encode(kind, forKey: .kind)
+private extension Encoder {
+    func tagged(_ kind: String, fields: (TagKey, (any Encodable)?)...) throws {
+        var c = container(keyedBy: TagKey.self)
+        try c.encode(kind, forKey: .kind)
         for (key, value) in fields {
-            if let value { try encode(value, forKey: key) }
+            if let value { try c.encode(value, forKey: key) }
         }
     }
-    mutating func tagged(_ kind: String, _ value: any Encodable) throws { try tagged(kind, fields: (.value, value)) }
+    func tagged(_ kind: String, _ value: any Encodable) throws { try tagged(kind, fields: (.value, value)) }
 }
 
 public enum Priority: String, Codable, Sendable, CaseIterable { case none, low, medium, high }
@@ -94,10 +101,9 @@ public enum RecurrenceEnd: Codable, Sendable, Equatable {
         }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: TagKey.self)
         switch self {
-        case .count(let n): try c.tagged("count", n)
-        case .until(let day): try c.tagged("until", day)
+        case .count(let n): try encoder.tagged("count", n)
+        case .until(let day): try encoder.tagged("until", day)
         }
     }
 }
@@ -137,12 +143,11 @@ public enum LocationAlert: Codable, Sendable, Equatable {
         }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: TagKey.self)
         switch self {
-        case .gettingInCar: try c.tagged("gettingInCar")
-        case .gettingOutOfCar: try c.tagged("gettingOutOfCar")
+        case .gettingInCar: try encoder.tagged("gettingInCar")
+        case .gettingOutOfCar: try encoder.tagged("gettingOutOfCar")
         case .place(let title, let latitude, let longitude, let radius, let address, let when):
-            try c.tagged("place", fields: (.title, title), (.latitude, latitude), (.longitude, longitude),
+            try encoder.tagged("place", fields: (.title, title), (.latitude, latitude), (.longitude, longitude),
                          (.radius, radius), (.address, address), (.when, when))
         }
     }
@@ -184,20 +189,42 @@ public enum Position: Codable, Sendable, Equatable {
         }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: TagKey.self)
-        try c.tagged(isAfter ? "after" : "before", neighborID)
+        try encoder.tagged(isAfter ? "after" : "before", neighborID)
     }
 }
 
-/// All editable visible state is held here and participates in version hashing.
-public struct ReminderFields: Codable, Sendable, Equatable {
+// Shared algorithms operate on the stored properties, not a nested payload.
+protocol ReminderState {
+    var title: String { get set }
+    var listID: String { get set }
+    var notes: String? { get set }
+    var due: ReminderDate? { get set }
+    var start: ReminderDate? { get set }
+    var recurrence: Recurrence? { get set }
+    var alerts: [EarlyAlert] { get set }
+    var location: LocationAlert? { get set }
+    var contact: ContactAlert? { get set }
+    var url: String? { get set }
+    var priority: Priority { get set }
+    var flagged: Bool { get set }
+    var urgent: Bool { get set }
+    var completed: Bool { get set }
+    var tags: [String] { get set }
+    var parentID: String? { get set }
+    var sectionID: String? { get set }
+    var position: Position? { get set }
+    var assigneeID: String? { get set }
+}
+
+public struct Reminder: Codable, Sendable, Equatable, ReminderState {
+    public var id: String
     public var title: String
     public var listID: String
     public var notes: String?
     public var due: ReminderDate?
     public var start: ReminderDate?
     public var recurrence: Recurrence?
-    public var earlyAlerts: [EarlyAlert]
+    public var alerts: [EarlyAlert]
     public var location: LocationAlert?
     public var contact: ContactAlert?
     public var url: String?
@@ -210,37 +237,70 @@ public struct ReminderFields: Codable, Sendable, Equatable {
     public var sectionID: String?
     public var position: Position?
     public var assigneeID: String?
-    public init(title: String, listID: String, notes: String? = nil, due: ReminderDate? = nil,
-                start: ReminderDate? = nil, recurrence: Recurrence? = nil, earlyAlerts: [EarlyAlert] = [],
-                location: LocationAlert? = nil, contact: ContactAlert? = nil, url: String? = nil,
-                priority: Priority = .none, flagged: Bool = false, urgent: Bool = false,
-                completed: Bool = false, tags: [String] = [], parentID: String? = nil,
-                sectionID: String? = nil, position: Position? = nil, assigneeID: String? = nil) {
-        self.title = title; self.listID = listID; self.notes = notes; self.due = due; self.start = start
-        self.recurrence = recurrence; self.earlyAlerts = earlyAlerts; self.location = location
-        self.contact = contact; self.url = url; self.priority = priority; self.flagged = flagged
-        self.urgent = urgent; self.completed = completed; self.tags = tags; self.parentID = parentID
-        self.sectionID = sectionID; self.position = position; self.assigneeID = assigneeID
-    }
-}
-public struct Reminder: Codable, Sendable, Equatable {
-    public var id: String
-    public var fields: ReminderFields
     public var images: [ImageAttachment]
     public var childIDs: [String]
     public var creationDate: Date?, lastModifiedDate: Date?, completionDate: Date?
-    public init(id: String, fields: ReminderFields, images: [ImageAttachment] = [], childIDs: [String] = [],
+    public init(id: String, title: String, listID: String, notes: String? = nil, due: ReminderDate? = nil,
+                start: ReminderDate? = nil, recurrence: Recurrence? = nil, alerts: [EarlyAlert] = [],
+                location: LocationAlert? = nil, contact: ContactAlert? = nil, url: String? = nil,
+                priority: Priority = .none, flagged: Bool = false, urgent: Bool = false, completed: Bool = false,
+                tags: [String] = [], parentID: String? = nil, sectionID: String? = nil, position: Position? = nil,
+                assigneeID: String? = nil, images: [ImageAttachment] = [], childIDs: [String] = [],
                 creationDate: Date? = nil, lastModifiedDate: Date? = nil, completionDate: Date? = nil) {
-        self.id = id; self.fields = fields; self.images = images; self.childIDs = childIDs
-        self.creationDate = creationDate; self.lastModifiedDate = lastModifiedDate; self.completionDate = completionDate
+        self.id = id
+        self.title = title
+        self.listID = listID
+        self.notes = notes
+        self.due = due
+        self.start = start
+        self.recurrence = recurrence
+        self.alerts = alerts
+        self.location = location
+        self.contact = contact
+        self.url = url
+        self.priority = priority
+        self.flagged = flagged
+        self.urgent = urgent
+        self.completed = completed
+        self.tags = tags
+        self.parentID = parentID
+        self.sectionID = sectionID
+        self.position = position
+        self.assigneeID = assigneeID
+        self.images = images
+        self.childIDs = childIDs
+        self.creationDate = creationDate
+        self.lastModifiedDate = lastModifiedDate
+        self.completionDate = completionDate
     }
     public static let includeVersion = CodingUserInfoKey(rawValue: "includeReminderVersion")!
+    private enum CodingKeys: String, CodingKey {
+        case id, title, listID, notes, due, start, recurrence, alerts, location, contact, url, priority, flagged, urgent
+        case completed, tags, parentID, sectionID, position, assigneeID, images, childIDs, creationDate, lastModifiedDate, completionDate
+    }
     private enum VersionKey: String, CodingKey { case version }
-    private enum CodingKeys: String, CodingKey { case id, fields, images, childIDs, creationDate, lastModifiedDate, completionDate }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
-        try c.encode(fields, forKey: .fields)
+        try c.encode(title, forKey: .title)
+        try c.encode(listID, forKey: .listID)
+        try c.encodeIfPresent(notes, forKey: .notes)
+        try c.encodeIfPresent(due, forKey: .due)
+        try c.encodeIfPresent(start, forKey: .start)
+        try c.encodeIfPresent(recurrence, forKey: .recurrence)
+        try c.encode(alerts, forKey: .alerts)
+        try c.encodeIfPresent(location, forKey: .location)
+        try c.encodeIfPresent(contact, forKey: .contact)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encode(priority, forKey: .priority)
+        try c.encode(flagged, forKey: .flagged)
+        try c.encode(urgent, forKey: .urgent)
+        try c.encode(completed, forKey: .completed)
+        try c.encode(tags, forKey: .tags)
+        try c.encodeIfPresent(parentID, forKey: .parentID)
+        try c.encodeIfPresent(sectionID, forKey: .sectionID)
+        try c.encodeIfPresent(position, forKey: .position)
+        try c.encodeIfPresent(assigneeID, forKey: .assigneeID)
         try c.encode(images, forKey: .images)
         try c.encode(childIDs, forKey: .childIDs)
         try c.encodeIfPresent(creationDate, forKey: .creationDate)
@@ -255,18 +315,18 @@ public struct Reminder: Codable, Sendable, Equatable {
     public func version() throws -> String {
         var canonical = self
         canonical.creationDate = nil; canonical.lastModifiedDate = nil; canonical.completionDate = nil
-        canonical.id = id.lowercased(); canonical.fields.listID = fields.listID.lowercased()
-        canonical.fields.parentID = fields.parentID?.lowercased(); canonical.fields.sectionID = fields.sectionID?.lowercased()
-        canonical.fields.assigneeID = fields.assigneeID?.lowercased()
+        canonical.id = id.lowercased(); canonical.listID = listID.lowercased()
+        canonical.parentID = parentID?.lowercased(); canonical.sectionID = sectionID?.lowercased()
+        canonical.assigneeID = assigneeID?.lowercased()
         canonical.childIDs = childIDs.map { $0.lowercased() }.sorted()
-        canonical.fields.tags.sort()
-        canonical.fields.contact?.phones.sort(); canonical.fields.contact?.emails.sort()
-        canonical.fields.recurrence?.monthDays.sort(); canonical.fields.recurrence?.months.sort()
-        canonical.fields.recurrence?.weekdays.sort {
+        canonical.tags.sort()
+        canonical.contact?.phones.sort(); canonical.contact?.emails.sort()
+        canonical.recurrence?.monthDays.sort(); canonical.recurrence?.months.sort()
+        canonical.recurrence?.weekdays.sort {
             ($0.day.rawValue, $0.ordinal ?? 0) < ($1.day.rawValue, $1.ordinal ?? 0)
         }
-        canonical.fields.earlyAlerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
-        canonical.fields.position = fields.position.map { $0.relative(to: $0.neighborID.lowercased()) }
+        canonical.alerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
+        canonical.position = position.map { $0.relative(to: $0.neighborID.lowercased()) }
         canonical.images = images.map { image in var copy = image; copy.id = image.id.lowercased(); return copy }
             .sorted { ($0.id, $0.fileName, $0.contentType, $0.byteCount) < ($1.id, $1.fileName, $1.contentType, $1.byteCount) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -280,7 +340,7 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
     public var due: Change<ReminderDate> = .absent
     public var start: Change<ReminderDate> = .absent
     public var recurrence: Change<Recurrence> = .absent
-    public var earlyAlerts: Change<[EarlyAlert]> = .absent
+    public var alerts: Change<[EarlyAlert]> = .absent
     public var location: Change<LocationAlert> = .absent
     public var contact: Change<ContactAlert> = .absent
     public var url: Change<String> = .absent
@@ -297,16 +357,20 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
     public var removeImageIDs: [String] = []
     public init() {}
     fileprivate enum CodingKeys: String, CodingKey {
-        case title, listID, notes, due, start, recurrence, earlyAlerts, location, contact, url
+        case title, listID, notes, due, start, recurrence, alerts, location, contact, url
         case priority, flagged, urgent, completed, tags, parentID, sectionID, position, assigneeID, addImages, removeImageIDs
     }
-    public func applying(to old: ReminderFields) throws -> ReminderFields {
+    public func applying(to old: Reminder) throws -> Reminder { try applyingState(to: old) }
+    public func draft(title: String) throws -> ReminderDraft {
+        try applyingState(to: ReminderDraft(title: title, listID: "", images: addImages))
+    }
+    private func applyingState<T: ReminderState>(to old: T) throws -> T {
         guard title != .clear, listID != .clear else { throw Failure(.invalidInput, "Title and list cannot be cleared") }
         var f = old
         f.title = title.applying(to: f.title) ?? ""; f.listID = listID.applying(to: f.listID) ?? ""
         f.notes = notes.applying(to: f.notes); f.due = due.applying(to: f.due)
         f.start = start.applying(to: f.start); f.recurrence = recurrence.applying(to: f.recurrence)
-        f.earlyAlerts = earlyAlerts.applying(to: f.earlyAlerts, cleared: []) ?? []
+        f.alerts = alerts.applying(to: f.alerts, cleared: []) ?? []
         f.location = location.applying(to: f.location); f.contact = contact.applying(to: f.contact)
         f.url = url.applying(to: f.url); f.priority = priority.applying(to: f.priority, cleared: Priority.none) ?? .none
         f.flagged = flagged.applying(to: f.flagged, cleared: false) ?? false
@@ -328,10 +392,22 @@ private extension KeyedDecodingContainer where Key == ReminderPatch.CodingKeys {
         contains(key) ? try [T](from: superDecoder(forKey: key)) : []
     }
 }
-public struct ReminderDraft: Codable, Sendable, Equatable {
-    public var fields: ReminderFields
+public struct ReminderDraft: Codable, Sendable, Equatable, ReminderState {
+    public var title: String
+    public var listID: String
+    public var notes: String?, due: ReminderDate?, start: ReminderDate?, recurrence: Recurrence?
+    public var alerts: [EarlyAlert] = []
+    public var location: LocationAlert?, contact: ContactAlert?, url: String?
+    public var priority: Priority = .none
+    public var flagged = false, urgent = false, completed = false
+    public var tags: [String] = []
+    public var parentID: String?, sectionID: String?, position: Position?, assigneeID: String?
     public var images: [ImageInput]
-    public init(fields: ReminderFields, images: [ImageInput] = []) { self.fields = fields; self.images = images }
+    public init(title: String, listID: String, images: [ImageInput] = []) {
+        self.title = title
+        self.listID = listID
+        self.images = images
+    }
 }
 public enum SearchMatching: String, Codable, Sendable, Equatable { case exact, prefix, word }
 public struct ReminderQuery: Codable, Sendable, Equatable {
@@ -349,9 +425,20 @@ public struct ReminderQuery: Codable, Sendable, Equatable {
     public var repeating: Bool?
     public var hasLocation: Bool?
     public var hasDueDate: Bool?
+    public var priority: Priority?
+    public var due: ReminderDate?, dueFrom: ReminderDate?, dueBefore: ReminderDate?
     public var limit: Int = 100
     public var offset: Int = 0
     public init() {}
+    public var hasPostCriteria: Bool { priority != nil || due != nil || dueFrom != nil || dueBefore != nil }
+    public func matchesPostCriteria(_ item: Reminder) -> Bool {
+        if let priority, item.priority != priority { return false }
+        if case .date(let day) = due, item.due?.day != day { return false }
+        if let due, due.hasTime, item.due != due { return false }
+        if let dueFrom, !(item.due.map { $0 >= dueFrom } ?? false) { return false }
+        if let dueBefore, !(item.due.map { $0 < dueBefore } ?? false) { return false }
+        return true
+    }
 }
 
 public struct Member: Codable, Sendable, Equatable {
@@ -364,7 +451,7 @@ public struct Member: Codable, Sendable, Equatable {
 }
 public enum ListKind: String, Codable, Sendable { case standard, groceries }
 public enum ListSort: String, Codable, Sendable { case manual, due, creation, priority, title }
-public struct ListFields: Codable, Sendable, Equatable {
+public struct ListDraft: Codable, Sendable, Equatable {
     public var name: String
     public var color: String?
     public var icon: String?
@@ -395,24 +482,32 @@ public struct ListPatch: Codable, Sendable, Equatable {
             throw Failure(.invalidInput, "Duplicate or conflicting fields/clear")
         }
     }
-    public func applying(to old: ListFields, clear: [ListClear] = []) throws -> ListFields {
+    public func applying(to old: ReminderList, clear: [ListClear] = []) throws -> ListDraft {
         try validate(clear: clear)
-        var f = old
-        f.name = name ?? f.name; f.color = color ?? f.color; f.icon = icon ?? f.icon; f.groupID = groupID ?? f.groupID
-        f.pinned = pinned ?? f.pinned; f.kind = kind ?? f.kind; f.sort = sort ?? f.sort; f.position = position
-        for field in clear {
-            switch field { case .color: f.color = nil; case .icon: f.icon = nil; case .groupID: f.groupID = nil }
-        }
-        return f
+        return ListDraft(name: name ?? old.name, color: clear.contains(.color) ? nil : color ?? old.color,
+            icon: clear.contains(.icon) ? nil : icon ?? old.icon, groupID: clear.contains(.groupID) ? nil : groupID ?? old.groupID,
+            pinned: pinned ?? old.pinned, kind: kind ?? old.kind, sort: sort ?? old.sort, position: position)
     }
 }
 public struct ReminderList: Codable, Sendable, Equatable {
-    public var id: String
-    public var fields: ListFields
-    public var isDefault: Bool
-    public var members: [Member]
-    public init(id: String, fields: ListFields, isDefault: Bool = false, members: [Member] = []) {
-        self.id = id; self.fields = fields; self.isDefault = isDefault; self.members = members
+    public var id: String, name: String
+    public var color: String?, icon: String?, groupID: String?
+    public var pinned: Bool, kind: ListKind, sort: ListSort, position: Position?
+    public var isDefault: Bool, members: [Member]
+    public init(id: String, name: String, color: String? = nil, icon: String? = nil, groupID: String? = nil,
+                pinned: Bool = false, kind: ListKind = .standard, sort: ListSort = .manual, position: Position? = nil,
+                isDefault: Bool = false, members: [Member] = []) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.icon = icon
+        self.groupID = groupID
+        self.pinned = pinned
+        self.kind = kind
+        self.sort = sort
+        self.position = position
+        self.isDefault = isDefault
+        self.members = members
     }
 }
 public struct NamedEntity: Codable, Sendable, Equatable {
@@ -468,12 +563,11 @@ public enum DateFilter: Codable, Sendable, Equatable {
         }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: TagKey.self)
         switch self {
-        case .none: try c.tagged("none")
-        case .any: try c.tagged("any")
-        case .range(let from, let before): try c.tagged("range", fields: (.from, from), (.before, before))
-        case .relative(let past, let future, let unit): try c.tagged("relative", fields: (.past, past), (.future, future), (.unit, unit))
+        case .none: try encoder.tagged("none")
+        case .any: try encoder.tagged("any")
+        case .range(let from, let before): try encoder.tagged("range", fields: (.from, from), (.before, before))
+        case .relative(let past, let future, let unit): try encoder.tagged("relative", fields: (.past, past), (.future, future), (.unit, unit))
         }
     }
 }
@@ -487,6 +581,17 @@ public enum SmartFilter: Codable, Sendable, Equatable {
     case location(LocationFilter)
     /// Read preservation only; the backend must not reinterpret unknown native payloads.
     case unknown(key: String, payload: Data)
+    public var family: SmartListClear? {
+        switch self {
+        case .tags: .tags
+        case .date: .date
+        case .priorities: .priorities
+        case .flagged: .flagged
+        case .lists: .lists
+        case .location: .location
+        case .unknown: nil
+        }
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
         func read<T: Decodable>(_ type: T.Type) throws -> T { try c.decode(type, forKey: .value) }
@@ -502,15 +607,14 @@ public enum SmartFilter: Codable, Sendable, Equatable {
         }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: TagKey.self)
         switch self {
-        case .tags(let tags, let match): try c.tagged("tags", fields: (.value, tags), (.match, match))
-        case .date(let filter): try c.tagged("date", filter)
-        case .priorities(let priorities): try c.tagged("priorities", priorities)
-        case .flagged(let flag): try c.tagged("flagged", flag)
-        case .lists(let lists): try c.tagged("lists", lists)
-        case .location(let location): try c.tagged("location", location)
-        case .unknown(let key, let payload): try c.tagged("unknown", fields: (.key, key), (.payload, payload))
+        case .tags(let tags, let match): try encoder.tagged("tags", fields: (.value, tags), (.match, match))
+        case .date(let filter): try encoder.tagged("date", filter)
+        case .priorities(let priorities): try encoder.tagged("priorities", priorities)
+        case .flagged(let flag): try encoder.tagged("flagged", flag)
+        case .lists(let lists): try encoder.tagged("lists", lists)
+        case .location(let location): try encoder.tagged("location", location)
+        case .unknown(let key, let payload): try encoder.tagged("unknown", fields: (.key, key), (.payload, payload))
         }
     }
 }
@@ -523,27 +627,32 @@ public struct SmartListDraft: Codable, Sendable, Equatable {
         self.name = name; self.color = color; self.icon = icon; self.match = match; self.filters = filters
     }
 }
-public enum SmartListClear: String, Codable, Sendable { case color, icon }
+public enum SmartListClear: String, Codable, Sendable, CaseIterable { case color, icon, tags, date, priorities, flagged, lists, location }
 public struct SmartListPatch: Codable, Sendable, Equatable {
     public var name: String?, color: String?, icon: String?
     public var match: MatchMode?
-    public var filters: [SmartFilter]?
+    public var filters: [SmartFilter] = []
     public init() {}
     public func validate(clear: [SmartListClear]) throws {
         guard self != SmartListPatch() || !clear.isEmpty else { throw Failure(.invalidInput, "Smart-list edit requires a change") }
-        let supplied: [SmartListClear: String] = [.color: color, .icon: icon].compactMapValues { $0 }
-        guard Set(clear).count == clear.count, Set(clear).isDisjoint(with: supplied.keys) else {
+        let supplied = filters.compactMap(\.family) + (color == nil ? [] : [.color]) + (icon == nil ? [] : [.icon])
+        guard Set(clear).count == clear.count, Set(clear).isDisjoint(with: supplied) else {
             throw Failure(.invalidInput, "Duplicate or conflicting set/clear fields")
         }
-        try Validation.list(ListFields(name: name ?? "Smart list", color: color, icon: icon))
-        if let filters { try Validation.filters(filters) }
+        try Validation.appearance(name: name, color: color, icon: icon)
+        if !filters.isEmpty { try Validation.filters(filters) }
     }
     public func applying(to old: SmartList, clear: [SmartListClear] = []) throws -> SmartListDraft {
         try validate(clear: clear)
+        let replacements = Dictionary(uniqueKeysWithValues: filters.compactMap { filter in filter.family.map { ($0, filter) } })
+        let existing = Set(old.filters.compactMap(\.family))
+        let retained = old.filters.filter { $0.family.map { !clear.contains($0) } ?? true }
+        let merged = retained.map { $0.family.flatMap { replacements[$0] } ?? $0 }
+            + SmartListClear.allCases.filter { !existing.contains($0) }.compactMap { replacements[$0] }
         let result = SmartListDraft(name: name ?? old.name,
             color: clear.contains(.color) ? nil : color ?? old.color, icon: clear.contains(.icon) ? nil : icon ?? old.icon,
-            match: match ?? old.match, filters: filters ?? old.filters)
-        try Validation.list(ListFields(name: result.name, color: result.color, icon: result.icon))
+            match: match ?? old.match, filters: merged)
+        try Validation.appearance(name: result.name, color: result.color, icon: result.icon)
         try Validation.filters(result.filters)
         return result
     }

@@ -50,7 +50,7 @@ public final class DeletionJournal {
 
     /// May create the directory and sibling lock, but never creates or rewrites the journal.
     public func read() throws -> [DeletionEntry] {
-        try withLock { try load() }
+        try withLock(load)
     }
 
     private func withLock<T>(_ body: () throws -> T) throws -> T {
@@ -80,11 +80,7 @@ public final class DeletionJournal {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 16_384)
         while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw posixError()
-            }
+            let count = try retry { Darwin.read(fd, &buffer, buffer.count) }
             if count == 0 { break }
             data.append(contentsOf: buffer.prefix(count))
         }
@@ -108,11 +104,7 @@ public final class DeletionJournal {
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {
-                let count = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
-                if count < 0 {
-                    if errno == EINTR { continue }
-                    throw posixError()
-                }
+                let count = try retry { Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset) }
                 guard count > 0 else { throw POSIXError(.EIO) }
                 offset += count
             }
@@ -125,8 +117,11 @@ public final class DeletionJournal {
         try retry { fsync(directoryFD) }
     }
 
-    private func retry(_ operation: () -> Int32) throws {
-        while operation() != 0 {
+    @discardableResult
+    private func retry<T: SignedInteger>(_ operation: () -> T) throws -> T {
+        while true {
+            let result = operation()
+            if result >= 0 { return result }
             if errno != EINTR { throw posixError() }
         }
     }

@@ -30,14 +30,8 @@ final class FrontendInterrupts {
 func localEnvelope(_ request: Invocation.Request) throws -> OutputEnvelope? {
     var result: ResultDTO
     switch request {
-    case .help(let topic):
-        result = ResultDTO(kind: .help)
-        result.command = topic
-        result.help = try CLIHelp.text(topic)
-    case .version:
-        result = ResultDTO(kind: .version)
-        result.version = BuildIdentity.version
-        result.buildID = BuildIdentity.current
+    case .help(let topic): result = ResultDTO(kind: .help, command: topic, help: try CLIHelp.text(topic))
+    case .version: result = ResultDTO(kind: .version, version: BuildIdentity.version, buildID: BuildIdentity.current)
     case .worker: return nil
     }
     return OutputEnvelope(result: result)

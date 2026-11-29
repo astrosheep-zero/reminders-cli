@@ -260,7 +260,7 @@ private final class Fixture {
                 .filter { $0.hasSuffix(".swift") }
                 .map { root.appendingPathComponent("Sources/ReminderRuntime/\($0)").path }
             let imports = ["-I", directory.path, "-Xcc", "-fmodule-map-file=\(moduleMap.path)"]
-            try compile(["swiftc", "-swift-version", "6", "-emit-library", "-emit-module", "-module-name", "ReminderRuntime",
+            try compile(["swiftc", "-swift-version", "6", "-package-name", "ReminderFixture", "-emit-library", "-emit-module", "-module-name", "ReminderRuntime",
                          "-emit-module-path", directory.appendingPathComponent("ReminderRuntime.swiftmodule").path] + imports +
                         sources + [object, "-o", library])
             try compile(["swiftc", "-swift-version", "6"] + imports + [source.path, "-L", directory.path,

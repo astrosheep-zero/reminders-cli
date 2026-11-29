@@ -1,4 +1,4 @@
-# Capabilities and known limitations
+# Capabilities and known limitations · v0.5.0
 
 This is a feature reference, not a certification of native or account-specific behavior. Private ReminderKit capabilities can change between macOS versions and accounts.
 
@@ -6,33 +6,33 @@ This is a feature reference, not a certification of native or account-specific b
 
 All families below are exposed by the [CLI](cli.md). `setup` is the only command that can prompt for access.
 
-- Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Find supports native text/list/status/tag/smart-list criteria and pagination; show and update use direct by-ID lookup and native title-equals resolution. Ambiguous names refuse.
+- Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority and civil due day, local time or range filters before pagination. Smart-list search is a separate mode. Show and update use direct by-ID lookup and native title-equals resolution. Ambiguous names refuse.
 - Reminder fields: title, notes, URL, priority, flagged, urgent, completion, tags, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
 - Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort and ordering.
-- Groups: enumerate, add, rename, delete. Nonempty group deletion refuses.
-- Sections: list-scoped listing, add, sparse rename/reorder/combined edit, delete. `sections add --before|--after` creates and orders in one native save. A neighbor must belong to the same list.
-- Tags: counts, enumeration, rename/merge, remove. Tag reads count native-selected IDs; mutations use native label identities and verify receipt membership.
-- Smart lists: native CRUD and content evaluation, with explicitly modeled tag/date/priority/flagged/list/location filters.
+- Groups: enumerate, add, `edit --name`, delete. Nonempty group deletion refuses.
+- Sections: list-scoped listing, add, sparse name/order edit, delete. `sections add --before|--after` creates and orders in one native save. A neighbor must belong to the same list.
+- Tags: counts, enumeration, name change/merge via `edit --name`, remove. Tag reads count native-selected IDs; mutations use native label identities and verify receipt membership.
+- Smart lists: native CRUD and content evaluation, with flat flags for tag/date/priority/flagged/list/location filters. Edits replace or clear individual families and must retain at least one filter.
 - Templates: native list/save, create with optional completed items, instantiate with an optional new-list name, and delete.
 - Soft deletion and recovery: journaled intent before save, known root/children and saved parent evidence, strict restore readback. Scope is `toolOnly`, never all-system Recently Deleted. No permanent purge.
 - Diagnostics: `doctor` inspects bundle metadata and the static signature without prompting; the sentinel read runs only when full access is already granted.
 
-Reads and mutations use typed JSON with a `kind` discriminator and civil ISO date strings. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
+Reads and mutations use typed JSON with a `kind` discriminator, flat reminder/list records, and civil ISO date strings. Text reads include details below each reminder summary. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
 
 ## Intentional refusals and unsupported native shapes
 
 A missing selector or account capability fails `unsupported` explicitly; it never becomes fabricated empty success. Pre-save refusal is definite. Anything uncertain after the mutation boundary is `outcomeUnknown` with known affected IDs and journal evidence retained.
 
-- Arbitrary date/time windows, overdue-only smart filters and coordinate-free place filters are not writable.
-- Date ranges support civil `[from,before)` and one-direction relative hours/days/weeks/months. Zero, bidirectional, negative and minute ranges refuse. Smart-filter priorities exclude `none`.
+- Arbitrary smart-list time windows, overdue-only smart filters and coordinate-free place filters are not writable.
+- Smart-list date ranges support civil `[from,before)` days and one-direction relative hours/days/weeks/months. Zero, bidirectional, negative and minute ranges refuse. Smart-list priorities exclude `none`; ordinary find permits it.
 - Multiple recurrence rules, weeks-of-year/days-of-year/setPositions, multiple URL attachments and multiple location/vehicle triggers cannot be represented losslessly; reading such a reminder fails `unsupported`.
 - Non-default sort directions not modeled by Core fail `unsupported` on read.
 - Reminder `clear(position)` is unsupported. List `position` is a write-only ordering directive; omission means no reordering.
-- A smart list containing unknown native filters is preserved on read but read-only. Every edit, including rename-only, refuses as deliberate safety policy.
+- A smart list containing unknown native filters is preserved on read but read-only. Every edit, including name-only, refuses as deliberate safety policy.
 - Cross-list parenting, nesting deeper than one level, self-parenting, parent moves with children, and invalid section or neighbor references refuse.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
 - No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
-- Ordinary search does not expose scope, assignee, or date-range criteria. Smart lists can use supported civil-date filters.
+- Ordinary search does not expose scope, assignee, or creation/modification/completion date criteria. Civil due filters use local calendar values; time-zone suffixes are not accepted.
 
 ## Images and permissions
 
@@ -52,6 +52,6 @@ A successful save means local-system acceptance on this Mac. It is not independe
 
 ## Evidence status
 
-Offline tests cover flat CLI parsing, Core validation and journals, native translation and ABI preflight, single-save section ordering, worker isolation and cancellation, per-item batch receipts, and a 16 MiB image round trip. They never request permission, open a real Reminders store, or modify user data. Earlier signed builds were exercised against live data; those results do not certify v0.4.0.
+Offline tests cover flat records and typed CLI parsing, civil date/priority pagination, sparse filter edits, Core validation and journals, native translation and ABI preflight, single-save section ordering, worker isolation and cancellation, per-item batch receipts, and a 16 MiB image round trip. They never request permission, open a real Reminders store, or modify user data. Earlier signed builds were exercised against live data; those results do not certify v0.5.0.
 
-`scripts/live-smoke` is not part of verification. It requires already granted access and fresh explicit opt-in (`REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA`). It creates run-owned fixtures, verifies exact IDs, and stops without cleanup on failure or uncertainty. Its receipts may be needed to inspect remaining fixtures.
+`scripts/live-smoke` is syntax-checked only for this release and is not executed by verification. A live run requires already granted access and fresh explicit opt-in (`REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA`). It creates run-owned fixtures, verifies exact IDs, and stops without cleanup on failure or uncertainty. Its receipts may be needed to inspect remaining fixtures.
