@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A small Swift CLI and local MCP server that lets AI create, search, and organize your Apple Reminders on macOS.
+Native Apple Reminders CLI and local MCP server in Swift, built for AI agents on macOS.
 
 ```sh
 brew install astrosheep-zero/tap/reminder
@@ -11,13 +11,14 @@ reminder setup
 
 Requires Apple silicon and macOS 26+. Installs a prebuilt `arm64` bundle — no Xcode, Swift toolchain, or Command Line Tools needed.
 
-## What You Can Ask Your AI to Do
+## What You Can Use It For
 
-Once connected, you talk to your agent in plain language — no manual command typing required:
+You already have an AI open on your Mac all day, while Apple Reminders syncs straight to your iPhone lock screen, Apple Watch, CarPlay, and family shared lists. Once connected, just talk in plain language:
 
-- **Turn rough notes into structured lists**: *"Split these meeting notes into tasks in my 'Product' list — put urgent items under the 'This Week' section and blocked ones under 'Waiting', add subtasks, tag `#followup`, and set due Monday 9:00 AM with a 30-minute early alert."*
-- **Clean up a cluttered inbox safely**: *"Audit my default Reminders inbox: group related errands into subtasks, tag `#errands` or `#reading`, and clear out stale items — list anything you delete so I can restore what I still want."*
-- **Create smart views and reusable templates**: *"Create a smart list called 'Quick Wins' matching `#work` or high priority due in the next 3 days, and save my 'Trip Packing' list as a template."*
+- **Recipes straight to your grocery list**: *"I'm making shakshuka and stir-fry this weekend — we already have eggs and soy sauce, add the missing ingredients with quantities to my 'Groceries' list and assign milk to Alex."* — Writes directly into a native Reminders Grocery list (auto-sorted by aisle on your iPhone) with shared-list assignees.
+- **Trials, bills, and recurring life admin**: *"This free trial renews on Dec 12 for $99 — remind me 2 days early with the cancellation URL; also set recurring reminders to swap the water filter every 6 months and give the cat flea meds on the 15th."* — Paste an email or receipt into your terminal/chat instead of clicking through calendar and repeat menus.
+- **Trip packing & car/location triggers**: *"Flying to Tokyo next Friday for four days — create a list from my 'Packing' template split into 'Docs & Tech', 'Clothes', and 'Before Leaving Home' sections, and remind me when I get in the car tomorrow to grab the return package."* — Uses native templates, list sections, and `gettingInCar` / geofence triggers.
+- **Cleaning up a 200-item Siri inbox**: *"Go through my default Reminders inbox: group scattered errands into subtasks, tag `#errands`, `#bills`, and `#reading`, create a 'Weekend Errands' smart list, and clear out obviously dead items — show me what you deleted."* — Every delete is journaled locally before saving, so anything removed by mistake can be restored.
 
 ## Why Not AppleScript, Shortcuts, or EventKit?
 
