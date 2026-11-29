@@ -1,43 +1,75 @@
-# Reminders CLI POC — implementation authority
+# Architecture
 
-## Scope and acceptance
-Implement native Reminders CLI and MCP stdio frontends, not Notes, GUI, agent configuration, a backend daemon, or a database reader. References at ~/playground/reminders/apple-mcp and ~/playground/reminders/remctl are read-only architectural/API evidence, not dependencies; they remain outside this repository. Independently implement code; do not copy unlicensed reference implementations. The facade/MCP revision must reduce production source below its 4,819-line starting worktree, including comments/blanks and excluding tests/dependencies; never compress formatting to meet that requirement.
+`reminder` is one executable with three modes: the CLI frontend, the long-lived MCP stdio frontend, and an internal one-shot `--worker` backend. Both public frontends use the same facade registry, schemas, typed dispatch and output mapping. MCP never shells out to CLI commands.
 
-Two peer frontend modules (ReminderCLI, ReminderMCP) share ReminderFacade; Runtime, Core and Native retain their independent responsibilities. Small C/Objective-C targets are implementation boundaries, not extra business layers. Swift 6.2+ / macOS 26+ / Apple silicon. Foundation/EventKit allowed; no SwiftUI. ReminderMCP uses official modelcontextprotocol/swift-sdk exactly 0.12.1. Collections is constrained to 1.6.0 so the dependency graph does not silently raise the compiler floor to Swift 6.4; Package.resolved records the complete graph.
+```text
+ReminderCLI   ReminderMCP        public frontends
+      \          /
+       ReminderFacade            registry, schemas, validation, dispatch, output
+             |
+       ReminderRuntime           bounded opaque-byte transport
+             |
+        RuntimeShim              responsibility and sandbox SPI
+             |
+       ReminderCore              typed values, operations, validation, journal
+             |
+       ReminderNative            ReminderKit translation
+             |
+      ReminderKitShim            Objective-C private-API boundary
+```
 
-## Process and ownership
-One executable, `reminder`, in a minimal signed Reminder.app; normal mode is CLI, `reminder mcp` is a long-lived stdio frontend session, and internal `--worker` is the one-shot backend. CLI and MCP both use the facade's operation registry, schemas, typed dispatch and output mapping; MCP never shells out to CLI commands. The facade sends typed worker requests through Runtime. Each worker decodes, constructs Core Operations with Native backend, executes once, replies and exits. Private responsibility/sandbox SPI lives exclusively in RuntimeShim. ReminderKit selectors/ABI/objects live exclusively in ReminderKitShim. Native Swift translates bridge payloads and Core value types; Core knows neither shim nor EventKit. No backend daemon/socket/retry service.
+## Frontends and facade
 
-Runtime transfers opaque bytes; it does not import Core. Facade owns worker encoding and validates final typed responses. The internal Codable enum representation is not a public input/output contract. One stdin request, stdout newline-delimited Runtime frames: handshake with buildID, mutationStarted (before first actual mutation), result with base64 payload. Native diagnostics go to stderr, never stdout. Worker startup and errors prior to mutation are definite failures; after mutationStarted, missing/malformed/truncated final answer or deadline => outcomeUnknown. Conservative unknown is acceptable, false definite-failure is not. Completion of save is local-system acceptance, NOT proof of remote iCloud delivery. No automatic retry of writes.
+`ReminderCLI` owns argument parsing, image-file input, human text and help rendering. `ReminderMCP` uses the official `modelcontextprotocol/swift-sdk` and exposes the same operations as tools. `reminder --version [--json]` and both help tiers are answered locally without spawning a worker.
 
-Use bounded stdin/stdout/stderr and wall time; cap request/result at 16 MiB, stderr 64 KiB. Default deadline 30 seconds, setup 120 seconds. Spawn same resolved executable with disclaimed responsibility, closed unrelated descriptors and stripped DYLD_* environment. If disclaim SPI unavailable/fails, fail explicitly rather than silently borrowing caller permissions. Build ID is injected at packaging; handshake mismatch before dispatch refuses. Do not claim cryptographic isolation from same-user attackers; this is a crash/permission boundary.
+`FacadeOperations.definitions` is the single registry for operation names, positional arguments, CLI option adaptation, summaries, input schemas and typed dispatch. `inputSchema` is generated from that registry, which is also used to validate and convert invocation arguments. A subcommand `--help [--json]` therefore reports the exact schema the command accepts. Unknown operations, unknown or nested fields, wrong primitive types, nulls, missing arguments and false required confirmations refuse before any worker dispatch.
 
-## Core interface policy
-Core defines public Codable Sendable value models, Command enum, Result/Failure and ReminderBackend protocol. Core worker Operations.execute(command) is synchronous/serialized. Backend uses concrete typed methods, not generic selector invocation. Name resolution is exact-name or case-insensitive UUID; ambiguous names fail. Values preserve calendar date versus local date-time, no accidental midnight/timezone shift. Changes distinguish absent, set, clear (explicit Change<Value> enum). Enumerate enums rather than arbitrary Any dictionaries outside Native.
+`WorkerComposition` is the worker-side boundary; it composes typed Core operations with the injected backend. Production injects Native only inside the internal worker branch. Core has no dependency on the SDK, and Runtime has no dependency on Core.
 
-Feature families: reminder find/show/create/update/complete/delete/restore; lists/groups; sections; tags; smart lists with explicitly modeled filters and opaque unknown filter fields preserved on read; repeat rules; due/start/early/location/contact reminders; images; assignment to already joined shared-list members; template list/create/use/delete. No invitations. Native limitations must fail `unsupported` explicitly, never return fabricated success or empty data. CLI reference features can be staged through contracts, but final coverage matrix must disclose any missing capability.
+## Runtime isolation
 
-The facade's single schema definition drives MCP input discovery, strict unknown/null/type validation and conversion to typed Core values. Public enums use `kind` plus named values (`value` for an unlabeled payload), never Swift's `_0`. The same codec converts public output, including opaque unknown smart filters on read only. CLI argument/image-file adaptation and human text remain CLI responsibilities. See docs/facade-api.md.
+The frontend encodes one typed request and starts the same resolved executable as a worker with `responsibility_spawnattrs_setdisclaim`. Each worker handles exactly one request, replies once and exits. It runs with closed unrelated descriptors, a new process group, reset signal dispositions and an environment stripped of `DYLD_*`. If the disclaim SPI is missing or fails, the spawn is refused; there is no caller-permission fallback.
 
-MCP data calls use a serial DispatchQueue, not the SDK's receive actor. Cancellation handlers pass a per-request RuntimeCancellation into Runtime; canceled queued requests cannot spawn later. EOF or signals stop the SDK transport, cancel pending/in-flight calls, and wait for Runtime to terminate/reap workers. Cancellation is advisory, never rollback: an accepted save or lost final response after a possible mutation remains unknown. No automatic retries and no setup tool, resource, prompt or generic native RPC.
+Transport is newline-delimited JSON over stdin/stdout: a build-ID handshake, an opaque request, an optional `mutationStarted` marker and a final result. Request and result are capped at 16 MiB; diagnostics retain 64 KiB. Handshake, frame ordering, duplicate frames and trailing bytes are validated strictly. Worker diagnostics go to stderr, never stdout.
 
-Version token = deterministic hash of canonical visible mutable fields (include early alerts and all fields exposed for editing); not Swift Hasher, not only timestamp. A token check is optimistic read/check/save, NOT an atomic cross-device CAS. Recheck immediately before mutation. Backend by-ID read should use native lookup; do not force whole-account scan for each ID unless API lacks it, and document fallback. Mutations with multi-step failure return unknown or truthful partial evidence, not a definite no-write failure. No clone/delete cross-list fallback. Refuse moving a parent with children, nesting >1 level, self-parent, cross-list parent, invalid section/neighbor, unknown enum values. List/group/template destructive operations need explicit confirmation parameter; CLI --yes. Parent delete explicitly includes known children in one save. Single-process operations serialized; native store not assumed thread-safe. No batch command required in POC; operations that affect many records report count and stop on uncertainty.
+Core's synchronous pre-save callback writes `mutationStarted` before entering any mutating backend method. A clean valid final frame is authoritative even if the worker later exits abnormally. A missing, malformed, truncated or contradictory final answer after dispatch is conservatively `outcomeUnknown`; corrupted output may hide a marker, so an unobserved marker is not proof that no save occurred. There is no automatic retry of writes.
 
-Stable error codes: invalidInput (exit 1), notFound/ambiguous/conflict (2), permission/sandbox (3), unsupported (4), outcomeUnknown (5), backend/io/internal (6). Structured JSON output: {status:ok|failed|unknown, result?:..., error?:{code,message}, warnings:[]}; no localized-string branching. Human text succinct, JSON machine stable.
+SIGINT and SIGTERM cancel through a dispatch token, stop and reap the worker, and drain pending pipe bytes. Cancellation is advisory, never rollback: a save that may have reached the store stays unknown.
+
+## Core
+
+Core defines `Codable`, `Sendable` value models, the `Command` enum, `Result`/`Failure` types and the `ReminderBackend` protocol. Operations execute synchronously and serially per instance. Core owns:
+
+- Name and ID resolution, with exact container/member names and case-insensitive UUIDs.
+- Sparse edit semantics: absent versus set versus explicit clear.
+- Civil date and local date-time preservation, recurrence and alert validation.
+- Version tokens: a deterministic hash of canonical visible mutable state, excluding read-only timestamps and image bytes. Comparison is optimistic read/check/save, rechecked immediately before mutation, not an atomic cross-device CAS.
+- Delete, clear-completed and restore coordination.
+
+A failed save is never invented as success. Errors use stable codes rather than localized strings: `invalidInput`, `notFound`, `ambiguous`, `conflict`, `permission`, `sandbox`, `unsupported`, `outcomeUnknown`, `backend`, `io`, `internal`.
 
 ## Deletion journal
-No SQLite or FDA. `deleted` means only this CLI's known deletes; output scope=toolOnly, never all-system Recently Deleted. Journal under ~/Library/Application Support/RemindersCLI/deleted.json; injected path for tests. Entry id,title,listID,parentID,time and pending/confirmed state. Lock read-modify-write across processes (flock on a sibling lock), atomic replacement, restrictive permissions. Persist intent successfully BEFORE deletion; failure aborts without calling backend. Reconcile journal with backend restorable-by-ID query; never infer absence on error, never erase evidence on unknown. Keep interrupted/pending intent for reconciliation. Recovery reads use saved IDs; records expire on successful reconciliation or documented 31-day retention. Restore target from journal or explicit --list; absent both => refuse (do not silently choose a default list). Restore confirmation must not compactMap away read failures. No permanent purge.
 
-## Permissions, packaging, live safety
-Only Reminders full access. setup alone requests authorization; doctor and normal commands diagnose without surprise prompting. Minimal .app and exec wrapper (not symlink). No FDA, Automation, Accessibility, Contacts, location access, privileged entitlements, or root. Coordinates/phone/email are explicit inputs, not fetched from system stores. Image frontend reads bytes; worker stages its own private temp file, passes native attachment URL, cleans up only once consumption safely completed. Do not promise frontend file reads bypass macOS folder permissions; CLI itself can still encounter them.
+Soft deletion writes `~/Library/Application Support/RemindersCLI/deleted.json` with a sibling cross-process lock, atomic replacement and restrictive permissions. Intent is persisted before native deletion; a journal failure aborts before the backend is called. Entries carry the original ID, title, list, parent, time and pending/confirmed state.
 
-Build script may ad-hoc sign local dist output and clearly state unstable TCC identity; stable existing SIGNING_IDENTITY optional. Do not install certs, change keychains/TCC/settings, launch GUI, install to Applications/PATH, or run setup automatically. No real-data writes during unattended verification. Live smoke is explicit opt-in and restricted to unique POC test lists; include receipts and clean only fixtures created by that run, never name-only broad deletion. Cross-device sync needs human observation; report not verified if not observed.
+`deleted` reconciles saved IDs against native state outside the journal lock and merges only unchanged entries. It reports `scope:"toolOnly"`, never all-system Recently Deleted. Restore uses the saved destination or an explicit list, restores known children with their root, and verifies every restored record and relationship by readback. Uncertainty preserves evidence instead of deleting it. There is no permanent purge.
 
-## Contract decomposition
-1 Core: typed operation engine + journal, independently accepted with fake-backend tests.
-2 Runtime: bounded one-shot disclaimed worker transport + minimal packaging plumbing, independently accepted with fixture subprocess tests. Does not depend on Core implementation.
-3 Native: concrete ReminderKit adapter conforming to accepted Core API; depends on Core. Isolated bridge/runtime API evidence and real-build verification, live behavior explicitly unverified absent permission-approved test.
-4 CLI integration: executable commands, worker composition, packaging/docs/guarded smoke and coverage matrix; depends on accepted Core, Runtime, Native. Full CLI acceptance needs integration; do not mark native behavior live-verified from a fake backend.
+## Native
 
-## Verification
-`bash scripts/test.sh` runs genuine `swift test` with this CLT's TestingMacros discovery flags; `swift build` verifies the executable/bridge without distribution signing. Official SDK client/server tests exercise initialize, tools/list, tools/call, structured/text results, cancellation, and the actual stdio executable using only invalid/no-store calls. Injected subprocess workers run the real facade/Core/Runtime paths for deterministic mutation/result/cancellation tests. No tests that access actual reminders, request permission, or alter user data by default. Tests cover main branches: journal failure stops deletion, stale versions, unsupported versus empty, backend failure propagation, stateful crash/timeout classification, recurrence input validation, restore journal safety. Toolchain failure is reported as environment failure, never patched around by changing behavior. No test-only compatibility shims that recreate removed APIs. Review actual diff and line totals before accepting each kei.
+`ReminderKitShim` contains every private class, selector, typed `objc_msgSend` cast, private payload and Objective-C exception boundary. `ReminderNative` translates bridge payloads and Core values; it never exposes framework objects to Core or the frontends. Native reads use direct by-ID lookup, native criteria search, native title-equals resolution and native tag selection. Unsupported native shapes fail explicitly.
+
+Saves use one request and one synchronous save per operation. Tracking receipts are limited to change items owned by that save. A recurring completion additionally requires a newly introduced request-owned completed copy. Native validation refusal before save is a definite failure; anything uncertain after the save boundary is `outcomeUnknown` with known affected IDs retained. Local save acceptance is not proof of iCloud delivery.
+
+Image input is supplied as validated bytes; the worker stages private files and cleans them up only after a distinct newly added attachment ID is confirmed. Ordinary reads use image metadata only. Explicit byte reads are classified at the native file boundary as `permission` (exit 3) when macOS denies Full Disk Access to the packaged app, or `notFound` (exit 2) when an iCloud attachment is not present locally.
+
+## Permissions and packaging
+
+Only Reminders full access is requested, and only by the explicit `reminder setup` command. `doctor` and ordinary commands diagnose without prompting. No Full Disk Access, Automation, Accessibility, Contacts or Location access is requested for normal operation.
+
+The build produces a minimal `Reminder.app` containing the executable and an adjacent exec wrapper, not a symlink. `scripts/build-app.sh` signs local output, optionally with a configured signing identity; ad-hoc signing has an unstable identity across rebuilds and may invalidate TCC consent. The script never installs into Applications or PATH, changes keychains or TCC settings, launches the app, or runs setup. `--archive <path.tar.gz>` writes a deterministic release tarball for Homebrew packaging.
+
+The MCP frontend ignores SIGPIPE so a closed client pipe becomes EPIPE, allowing queued calls to drain and active workers to be reaped.
+
+## Verification model
+
+Offline tests use fixtures, the official SDK client/server and injected one-shot subprocesses. They never request permission, open a real Reminders store or modify user data. Private-API compatibility is checked through closed capability metadata before mutation, but metadata cannot prove live account behavior. Live smoke testing is explicit opt-in and restricted to fixtures created by that run.
