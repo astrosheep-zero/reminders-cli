@@ -78,7 +78,7 @@ public final class NativeReminderBackend: ReminderBackend {
             var features: [String] = []
             switch command {
             case .create(let draft):
-                features = try reminderFeatures("reminder.create", Translation.creationFields(draft), images: draft.images)
+                features = try reminderFeatures("reminder.create", Translation.creationFields(draft.fields), images: draft.images)
             case .update(_, _, let patch):
                 features = try reminderFeatures("reminder.update", Translation.patch(patch), images: patch.addImages)
             case .smartList(.create(let smart)):
@@ -98,7 +98,7 @@ public final class NativeReminderBackend: ReminderBackend {
             case .restore: features = ["reminder.restore"]
             case .complete: features = ["reminder.update", "completed"]
             case .group(.create): features = ["group.create"]
-            case .group(.update): features = ["group.rename"]
+            case .group(.rename): features = ["group.rename"]
             case .group(.delete): features = ["group.delete"]
             case .section(.create(_, _, let position)):
                 features = position == nil ? ["section.create"] : ["section.create", "section.move"]
@@ -126,7 +126,7 @@ public final class NativeReminderBackend: ReminderBackend {
             }
             if case .smartList(.create) = command { try store().validateSmartListCreation() }
             switch command {
-            case .tag(.update(let name, _)), .tag(.delete(let name, _)): try store().validateTag(name)
+            case .tag(.rename(let name, _)), .tag(.delete(let name, _)): try store().validateTag(name)
             default: break
             }
         }
@@ -211,23 +211,38 @@ public final class NativeReminderBackend: ReminderBackend {
                                   ("isRecurrent", query.repeating), ("hasLocation", query.hasLocation), ("hasDueDate", hasDue)] {
                 if let value { criteria.append(["base": name, "arg0": value]) }
             }
-            let limit = query.hasPostCriteria ? Int(Int32.max) : query.limit
-            let offset = query.hasPostCriteria ? 0 : query.offset
+            let postFilter = needsPostFilter(query)
+            let limit = postFilter ? Int(Int32.max) : query.limit
+            let offset = postFilter ? 0 : query.offset
             func page(_ candidates: [Reminder]) -> [Reminder] {
-                guard query.hasPostCriteria else { return candidates }
-                return Array(candidates.lazy.filter(query.matchesPostCriteria).dropFirst(query.offset).prefix(query.limit))
+                guard postFilter else { return candidates }
+                let matches = candidates.lazy.filter { self.matchesPostFilter($0, query: query) }
+                return Array(matches.dropFirst(query.offset).prefix(query.limit))
             }
             if !(query.tags ?? []).isEmpty || !(query.excludeTags ?? []).isEmpty {
                 let ids = try store().reminderIDs(withIncludedTags: query.tags ?? [], excludedTags: query.excludeTags ?? [], matchAll: query.tagMatch != .any)
                 guard !ids.isEmpty else { return [] }
                 if criteria.isEmpty {
-                    let selected = query.hasPostCriteria ? ids : Array(ids.dropFirst(offset).prefix(limit))
+                    let selected = postFilter ? ids : Array(ids.dropFirst(offset).prefix(limit))
                     return try page(readReminders(identifiers: selected))
                 }
                 criteria.append(["base": "objectID", "arg0": ids.map { ["entityName": "REMReminder", "uuid": $0] }])
             }
             return try page(store().searchReminders(criteria: criteria, limit: limit, offset: offset).map(Translation.reminder))
         }
+    }
+    // REMSiriSearch has no verified exact priority or civil date predicates.
+    private func needsPostFilter(_ query: ReminderQuery) -> Bool {
+        query.priority != nil || query.due != nil || query.dueFrom != nil || query.dueBefore != nil
+    }
+    private func matchesPostFilter(_ item: Reminder, query: ReminderQuery) -> Bool {
+        let fields = item.fields
+        if let priority = query.priority, fields.priority != priority { return false }
+        if case .date(let day) = query.due, fields.due?.day != day { return false }
+        if let due = query.due, due.hasTime, fields.due != due { return false }
+        if let from = query.dueFrom, !(fields.due.map { $0 >= from } ?? false) { return false }
+        if let before = query.dueBefore, !(fields.due.map { $0 < before } ?? false) { return false }
+        return true
     }
     private static func same(_ lhs: String?, _ rhs: String?) -> Bool {
         switch (lhs, rhs) { case (nil, nil): true; case (.some(let a), .some(let b)): a.caseInsensitiveCompare(b) == .orderedSame; default: false }
@@ -269,21 +284,21 @@ public final class NativeReminderBackend: ReminderBackend {
     }
     public func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
         try serialized {
-            var changes = try Translation.creationFields(draft)
+            var changes = try Translation.creationFields(draft.fields)
             changes.removeValue(forKey: "listID") // Native creation already places it in this list.
             return try saveReminder(changes: changes, images: draft.images) { native, fields in
-                try native.createReminder(inList: draft.listID, title: draft.title, changes: fields)
+                try native.createReminder(inList: draft.fields.listID, title: draft.fields.title, changes: fields)
             }
         }
     }
     public func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
         try serialized {
-            let old = try requireReminder(id), projected = try patch.applying(to: old)
+            let old = try requireReminder(id), projected = try patch.applying(to: old.fields)
             return try saveReminder(changes: Translation.patch(patch), images: patch.addImages, existingIDs: Set(old.images.map(\.id)), save: { native, fields in
                 try native.updateReminder(id, changes: fields); return id
             }, confirm: { changed, introduced in
-                if old.recurrence != nil && !old.completed && projected.completed {
-                    guard changed.contains(where: { introduced.contains($0.id.uppercased()) && $0.id.caseInsensitiveCompare(id) != .orderedSame && $0.completed && $0.recurrence == nil && $0.title == projected.title }) else {
+                if old.fields.recurrence != nil && !old.fields.completed && projected.completed {
+                    guard changed.contains(where: { introduced.contains($0.id.uppercased()) && $0.id.caseInsensitiveCompare(id) != .orderedSame && $0.fields.completed && $0.fields.recurrence == nil && $0.fields.title == projected.title }) else {
                         throw Failure(.backend, "Native recurrence save did not expose a request-owned completed-copy receipt")
                     }
                 }
@@ -319,15 +334,15 @@ public final class NativeReminderBackend: ReminderBackend {
                 let reminders = try readReminders(identifiers: receipt)
                 for reminder in reminders {
                     if expectedParent.map({ reminder.id.caseInsensitiveCompare($0) == .orderedSame }) == true {
-                        guard Self.same(reminder.listID, listID), reminder.parentID == nil,
+                        guard Self.same(reminder.fields.listID, listID), reminder.fields.parentID == nil,
                               reminder.childIDs.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) else {
                             throw Failure(.backend, "Touched restore parent has inconsistent relationship readback")
                         }
                         continue
                     }
                     guard ids.contains(where: { $0.caseInsensitiveCompare(reminder.id) == .orderedSame }),
-                          Self.same(reminder.listID, listID),
-                          Self.same(reminder.parentID, Self.same(reminder.id, id) ? expectedParent : id) else {
+                          Self.same(reminder.fields.listID, listID),
+                          Self.same(reminder.fields.parentID, Self.same(reminder.id, id) ? expectedParent : id) else {
                         throw Failure(.backend, "Restore readback has inconsistent list/parent links")
                     }
                 }
@@ -347,10 +362,10 @@ public final class NativeReminderBackend: ReminderBackend {
             return MutationResult(affectedIDs: [id] + reminderIDs, reminders: try readReminders(identifiers: reminderIDs), lists: [try Translation.list(raw, defaultID: defaultID)])
         }
     }
-    public func createList(_ draft: ListDraft) throws -> MutationResult {
-        try serialized { try listReceipt(store().createList(draft.name, changes: Translation.listFields(draft))) }
+    public func createList(_ fields: ListFields) throws -> MutationResult {
+        try serialized { try listReceipt(store().createList(fields.name, changes: Translation.listFields(fields))) }
     }
-    public func updateList(id: String, fields: ListDraft) throws -> MutationResult {
+    public func updateList(id: String, fields: ListFields) throws -> MutationResult {
         try serialized { try store().updateList(id, changes: Translation.listFields(fields)); return try listReceipt(id) }
     }
     public func deleteList(id: String) throws -> MutationResult {
@@ -364,7 +379,7 @@ public final class NativeReminderBackend: ReminderBackend {
             let native = try store()
             switch action {
             case .create(let name): return MutationResult(affectedIDs: [try native.createGroup(name)])
-            case .update(let id, let name): try native.renameGroup(id, name: name); return MutationResult(affectedIDs: [id])
+            case .rename(let id, let name): try native.renameGroup(id, name: name); return MutationResult(affectedIDs: [id])
             case .delete(let id, let confirmed):
                 guard confirmed else { throw Failure(.invalidInput, "Group deletion needs confirmation") }
                 try native.deleteGroup(id); return MutationResult(affectedIDs: [id])
@@ -393,7 +408,7 @@ public final class NativeReminderBackend: ReminderBackend {
         try serialized {
             let from: String, replacement: String?
             switch action {
-            case .update(let name, let new): from = name; replacement = new
+            case .rename(let name, let new): from = name; replacement = new
             case .delete(let name, let confirmed):
                 guard confirmed else { throw Failure(.invalidInput, "Tag deletion needs confirmation") }
                 from = name; replacement = nil

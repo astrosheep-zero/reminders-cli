@@ -286,7 +286,7 @@ struct NativeBackendTests {
         bridge.queryRows = [row(root, completed: true)]
         for (includeCompleted, completed, expected): (Bool, Bool?, Bool?) in [(false, nil, false), (true, nil, nil), (false, true, true), (true, false, false)] {
             var query = ReminderQuery(); query.includeCompleted = includeCompleted; query.completed = completed
-            #expect(try backend.find(query).first?.completed == true)
+            #expect(try backend.find(query).first?.fields.completed == true)
             let criteria = bridge.searchCriteria.filter { $0["base"] as? String == "isCompleted" }
             #expect(criteria.count == (expected == nil ? 0 : 1))
             #expect(criteria.first?["arg0"] as? Bool == expected)
@@ -348,11 +348,11 @@ struct NativeBackendTests {
     }
     @Test func tagReceiptUsesRequestSelectionNotAnEarlierSnapshot() throws {
         let bridge = OfflineBridge(); bridge.receipt = [child]; bridge.rows[child] = row(child)
-        let result = try backend(bridge).tag(.update("work", name: "job"))
+        let result = try backend(bridge).tag(.rename("work", name: "job"))
         #expect(result.affectedIDs == [child])
         #expect(bridge.reminderListReads == 0)
         bridge.tagSelection = [root]
-        do { _ = try backend(bridge).tag(.update("work", name: "job")); Issue.record("Different same-sized receipt must fail") }
+        do { _ = try backend(bridge).tag(.rename("work", name: "job")); Issue.record("Different same-sized receipt must fail") }
         catch let failure as Failure {
             #expect(failure.code == .outcomeUnknown)
             #expect(Set(failure.affectedIDs) == [root, child])
@@ -361,7 +361,7 @@ struct NativeBackendTests {
     @Test func creationIncludesAllRequestOwnedAffectedIDs() throws {
         let bridge = OfflineBridge(); bridge.receipt = [root, child]
         bridge.rows[root] = row(root); bridge.rows[child] = row(child)
-        let result = try backend(bridge).createReminder(ReminderDraft(title: "Task", listID: list))
+        let result = try backend(bridge).createReminder(ReminderDraft(fields: ReminderFields(title: "Task", listID: list)))
         #expect(Set(result.affectedIDs) == [root, child])
     }
     @Test func independentlyDeletedChildRestorePreservesActiveParent() throws {
@@ -371,7 +371,7 @@ struct NativeBackendTests {
             var parent = self.row(self.root); parent["childIDs"] = [self.child]; bridge.rows[self.root] = parent
         }
         let result = try backend(bridge).restoreReminder(id: child, listID: list, knownChildIDs: [], parentID: root)
-        #expect(result.reminders.first(where: { $0.id == child })?.parentID == root)
+        #expect(result.reminders.first(where: { $0.id == child })?.fields.parentID == root)
         #expect(Set(result.affectedIDs) == [child, root])
         #expect(bridge.savedIDs == [child])
         #expect(bridge.savedParentID == root)

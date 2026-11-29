@@ -16,7 +16,7 @@ ReminderCLI frontend ── ReminderRuntime / RuntimeShim ── same executable
 
 ## CLI and worker
 
-The [CLI](docs/cli.md) parses flat flags and decodes flat batch objects as Swift `BatchValue`s. Both use the same argument accessors and produce typed Core commands. Container name changes use `edit … --name`; smart-list filters are ordinary flags, and explicit clears target individual properties or filter families. The frontend reads and bounds attachment inputs, writes `image --out` atomically, and renders one JSON envelope or a text summary with indented reminder details. Help and version are answered locally without spawning a worker. Only the worker constructs the Native backend.
+The [CLI](docs/cli.md) parses flat flags and decodes flat batch objects as Swift `BatchValue`s. Both use the same argument accessors and produce typed Core commands. CLI `groups/tags edit ... --name` maps to domain `.rename`; smart-list filters are ordinary flags, and explicit clears target individual properties or filter families. The frontend reads and bounds attachment inputs, writes `image --out` atomically, and owns text rendering, POSIX exit status mapping and public JSON. Its presentation rows flatten `ReminderFields` and `ListFields` without duplicating them, and add reminder `version` and mutation `count` to the envelope. Read-only timestamps are ISO-8601 UTC in CLI JSON. Help and version are answered locally without spawning a worker. Only the worker constructs the Native backend.
 
 One transport request carries an ordered command array, or a setup/doctor request. The worker shares one backend and one `Operations` instance across the array. Multi-target operations and batches run sequentially, stop on the first failed or unknown item, and never roll back or retry previous saves. A per-item mutation flag distinguishes a later pre-save failure from uncertainty after that item crossed the mutation boundary. Committed receipts survive a partial stop.
 
@@ -30,7 +30,7 @@ Each operation's synchronous pre-save callback writes the channel's marker befor
 
 ## Core and deletion journal
 
-[Core](docs/core-api.md) owns typed values, validation, name and ID resolution, sparse changes, and synchronous operations. `Reminder` and `ReminderList` encode flat records directly; `alerts` is a top-level reminder key. The CLI reuses these models rather than mirroring them and opts into the reminder version token. Civil dates encode as ISO strings, associated values such as smart filters and recurrence ends use tagged objects, and read-only timestamps are ISO-8601 UTC in CLI JSON.
+[Core](docs/core-api.md) owns typed domain values, validation, name and ID resolution, sparse changes, and synchronous operations. `Reminder` and `ReminderDraft` compose `ReminderFields` (including `alerts`); `ReminderList` composes `ListFields`. Their synthesized encoding is the typed worker shape, not the CLI presentation shape. `SmartFilter.Family` identifies a modeled filter independently of `SmartListClear`, which also covers appearance. Civil dates encode as ISO strings, and associated values such as smart filters and recurrence ends use tagged objects.
 
 Update, complete, and delete compare an optional user-supplied version token against the first read. All three recheck the read snapshot immediately before mutation, even if no token was supplied. This is optimistic read/check/save, not cross-device compare-and-swap.
 
@@ -38,7 +38,7 @@ Soft deletion persists intent at `~/Library/Application Support/RemindersCLI/del
 
 ## Native and permissions
 
-[Native](docs/native-api.md) translates Core values into calls through `ReminderKitShim`, which owns private selectors, ABI checks, and Objective-C exception handling. Reads use native by-ID lookup, title-equals lookup, criteria search, and tag selection. Ordinary searches page natively unless exact priority or civil due matching is requested; Native then filters the ordered candidates before applying offset and limit. Unsupported capabilities fail explicitly. Ordered section creation and sparse section edits share the same ordering helper; the creation or edit and order are submitted in one `REMSaveRequest`.
+[Native](docs/native-api.md) translates Core values into calls through `ReminderKitShim`, which owns private selectors, ABI checks, and Objective-C exception handling. Reads use native by-ID lookup, title-equals lookup, criteria search, and tag selection. Ordinary searches page natively unless exact priority or civil due matching is requested; Native owns the `REMSiriSearch` fallback and filters the ordered candidates before applying offset and limit. Unsupported capabilities fail explicitly. Ordered section creation and sparse section edits share the same ordering helper; the creation or edit and order are submitted in one `REMSaveRequest`.
 
 Saves use request-owned receipts and report uncertain outcomes with known affected IDs. A recurring completion requires evidence of a newly introduced request-owned completed copy. Restoration can need a separate relationship repair save; local acceptance never proves remote iCloud delivery.
 

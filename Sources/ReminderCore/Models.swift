@@ -193,31 +193,7 @@ public enum Position: Codable, Sendable, Equatable {
     }
 }
 
-// Shared algorithms operate on the stored properties, not a nested payload.
-protocol ReminderState {
-    var title: String { get set }
-    var listID: String { get set }
-    var notes: String? { get set }
-    var due: ReminderDate? { get set }
-    var start: ReminderDate? { get set }
-    var recurrence: Recurrence? { get set }
-    var alerts: [EarlyAlert] { get set }
-    var location: LocationAlert? { get set }
-    var contact: ContactAlert? { get set }
-    var url: String? { get set }
-    var priority: Priority { get set }
-    var flagged: Bool { get set }
-    var urgent: Bool { get set }
-    var completed: Bool { get set }
-    var tags: [String] { get set }
-    var parentID: String? { get set }
-    var sectionID: String? { get set }
-    var position: Position? { get set }
-    var assigneeID: String? { get set }
-}
-
-public struct Reminder: Codable, Sendable, Equatable, ReminderState {
-    public var id: String
+public struct ReminderFields: Codable, Sendable, Equatable {
     public var title: String
     public var listID: String
     public var notes: String?
@@ -237,17 +213,12 @@ public struct Reminder: Codable, Sendable, Equatable, ReminderState {
     public var sectionID: String?
     public var position: Position?
     public var assigneeID: String?
-    public var images: [ImageAttachment]
-    public var childIDs: [String]
-    public var creationDate: Date?, lastModifiedDate: Date?, completionDate: Date?
-    public init(id: String, title: String, listID: String, notes: String? = nil, due: ReminderDate? = nil,
+    public init(title: String, listID: String, notes: String? = nil, due: ReminderDate? = nil,
                 start: ReminderDate? = nil, recurrence: Recurrence? = nil, alerts: [EarlyAlert] = [],
                 location: LocationAlert? = nil, contact: ContactAlert? = nil, url: String? = nil,
                 priority: Priority = .none, flagged: Bool = false, urgent: Bool = false, completed: Bool = false,
                 tags: [String] = [], parentID: String? = nil, sectionID: String? = nil, position: Position? = nil,
-                assigneeID: String? = nil, images: [ImageAttachment] = [], childIDs: [String] = [],
-                creationDate: Date? = nil, lastModifiedDate: Date? = nil, completionDate: Date? = nil) {
-        self.id = id
+                assigneeID: String? = nil) {
         self.title = title
         self.listID = listID
         self.notes = notes
@@ -267,66 +238,40 @@ public struct Reminder: Codable, Sendable, Equatable, ReminderState {
         self.sectionID = sectionID
         self.position = position
         self.assigneeID = assigneeID
+    }
+}
+public struct Reminder: Codable, Sendable, Equatable {
+    public var id: String
+    public var fields: ReminderFields
+    public var images: [ImageAttachment]
+    public var childIDs: [String]
+    public var creationDate: Date?, lastModifiedDate: Date?, completionDate: Date?
+    public init(id: String, fields: ReminderFields, images: [ImageAttachment] = [], childIDs: [String] = [],
+                creationDate: Date? = nil, lastModifiedDate: Date? = nil, completionDate: Date? = nil) {
+        self.id = id
+        self.fields = fields
         self.images = images
         self.childIDs = childIDs
         self.creationDate = creationDate
         self.lastModifiedDate = lastModifiedDate
         self.completionDate = completionDate
     }
-    public static let includeVersion = CodingUserInfoKey(rawValue: "includeReminderVersion")!
-    private enum CodingKeys: String, CodingKey {
-        case id, title, listID, notes, due, start, recurrence, alerts, location, contact, url, priority, flagged, urgent
-        case completed, tags, parentID, sectionID, position, assigneeID, images, childIDs, creationDate, lastModifiedDate, completionDate
-    }
-    private enum VersionKey: String, CodingKey { case version }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(title, forKey: .title)
-        try c.encode(listID, forKey: .listID)
-        try c.encodeIfPresent(notes, forKey: .notes)
-        try c.encodeIfPresent(due, forKey: .due)
-        try c.encodeIfPresent(start, forKey: .start)
-        try c.encodeIfPresent(recurrence, forKey: .recurrence)
-        try c.encode(alerts, forKey: .alerts)
-        try c.encodeIfPresent(location, forKey: .location)
-        try c.encodeIfPresent(contact, forKey: .contact)
-        try c.encodeIfPresent(url, forKey: .url)
-        try c.encode(priority, forKey: .priority)
-        try c.encode(flagged, forKey: .flagged)
-        try c.encode(urgent, forKey: .urgent)
-        try c.encode(completed, forKey: .completed)
-        try c.encode(tags, forKey: .tags)
-        try c.encodeIfPresent(parentID, forKey: .parentID)
-        try c.encodeIfPresent(sectionID, forKey: .sectionID)
-        try c.encodeIfPresent(position, forKey: .position)
-        try c.encodeIfPresent(assigneeID, forKey: .assigneeID)
-        try c.encode(images, forKey: .images)
-        try c.encode(childIDs, forKey: .childIDs)
-        try c.encodeIfPresent(creationDate, forKey: .creationDate)
-        try c.encodeIfPresent(lastModifiedDate, forKey: .lastModifiedDate)
-        try c.encodeIfPresent(completionDate, forKey: .completionDate)
-        if encoder.userInfo[Self.includeVersion] as? Bool == true {
-            var receipt = encoder.container(keyedBy: VersionKey.self)
-            try receipt.encode(version(), forKey: .version)
-        }
-    }
     /// SHA-256 of sorted-key JSON. Set-like collections are canonicalized; semantic order is preserved.
     public func version() throws -> String {
         var canonical = self
         canonical.creationDate = nil; canonical.lastModifiedDate = nil; canonical.completionDate = nil
-        canonical.id = id.lowercased(); canonical.listID = listID.lowercased()
-        canonical.parentID = parentID?.lowercased(); canonical.sectionID = sectionID?.lowercased()
-        canonical.assigneeID = assigneeID?.lowercased()
+        canonical.id = id.lowercased(); canonical.fields.listID = fields.listID.lowercased()
+        canonical.fields.parentID = fields.parentID?.lowercased(); canonical.fields.sectionID = fields.sectionID?.lowercased()
+        canonical.fields.assigneeID = fields.assigneeID?.lowercased()
         canonical.childIDs = childIDs.map { $0.lowercased() }.sorted()
-        canonical.tags.sort()
-        canonical.contact?.phones.sort(); canonical.contact?.emails.sort()
-        canonical.recurrence?.monthDays.sort(); canonical.recurrence?.months.sort()
-        canonical.recurrence?.weekdays.sort {
+        canonical.fields.tags.sort()
+        canonical.fields.contact?.phones.sort(); canonical.fields.contact?.emails.sort()
+        canonical.fields.recurrence?.monthDays.sort(); canonical.fields.recurrence?.months.sort()
+        canonical.fields.recurrence?.weekdays.sort {
             ($0.day.rawValue, $0.ordinal ?? 0) < ($1.day.rawValue, $1.ordinal ?? 0)
         }
-        canonical.alerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
-        canonical.position = position.map { $0.relative(to: $0.neighborID.lowercased()) }
+        canonical.fields.alerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
+        canonical.fields.position = fields.position.map { $0.relative(to: $0.neighborID.lowercased()) }
         canonical.images = images.map { image in var copy = image; copy.id = image.id.lowercased(); return copy }
             .sorted { ($0.id, $0.fileName, $0.contentType, $0.byteCount) < ($1.id, $1.fileName, $1.contentType, $1.byteCount) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -360,11 +305,10 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
         case title, listID, notes, due, start, recurrence, alerts, location, contact, url
         case priority, flagged, urgent, completed, tags, parentID, sectionID, position, assigneeID, addImages, removeImageIDs
     }
-    public func applying(to old: Reminder) throws -> Reminder { try applyingState(to: old) }
     public func draft(title: String) throws -> ReminderDraft {
-        try applyingState(to: ReminderDraft(title: title, listID: "", images: addImages))
+        try ReminderDraft(fields: applying(to: ReminderFields(title: title, listID: "")), images: addImages)
     }
-    private func applyingState<T: ReminderState>(to old: T) throws -> T {
+    public func applying(to old: ReminderFields) throws -> ReminderFields {
         guard title != .clear, listID != .clear else { throw Failure(.invalidInput, "Title and list cannot be cleared") }
         var f = old
         f.title = title.applying(to: f.title) ?? ""; f.listID = listID.applying(to: f.listID) ?? ""
@@ -392,20 +336,11 @@ private extension KeyedDecodingContainer where Key == ReminderPatch.CodingKeys {
         contains(key) ? try [T](from: superDecoder(forKey: key)) : []
     }
 }
-public struct ReminderDraft: Codable, Sendable, Equatable, ReminderState {
-    public var title: String
-    public var listID: String
-    public var notes: String?, due: ReminderDate?, start: ReminderDate?, recurrence: Recurrence?
-    public var alerts: [EarlyAlert] = []
-    public var location: LocationAlert?, contact: ContactAlert?, url: String?
-    public var priority: Priority = .none
-    public var flagged = false, urgent = false, completed = false
-    public var tags: [String] = []
-    public var parentID: String?, sectionID: String?, position: Position?, assigneeID: String?
+public struct ReminderDraft: Codable, Sendable, Equatable {
+    public var fields: ReminderFields
     public var images: [ImageInput]
-    public init(title: String, listID: String, images: [ImageInput] = []) {
-        self.title = title
-        self.listID = listID
+    public init(fields: ReminderFields, images: [ImageInput] = []) {
+        self.fields = fields
         self.images = images
     }
 }
@@ -430,15 +365,6 @@ public struct ReminderQuery: Codable, Sendable, Equatable {
     public var limit: Int = 100
     public var offset: Int = 0
     public init() {}
-    public var hasPostCriteria: Bool { priority != nil || due != nil || dueFrom != nil || dueBefore != nil }
-    public func matchesPostCriteria(_ item: Reminder) -> Bool {
-        if let priority, item.priority != priority { return false }
-        if case .date(let day) = due, item.due?.day != day { return false }
-        if let due, due.hasTime, item.due != due { return false }
-        if let dueFrom, !(item.due.map { $0 >= dueFrom } ?? false) { return false }
-        if let dueBefore, !(item.due.map { $0 < dueBefore } ?? false) { return false }
-        return true
-    }
 }
 
 public struct Member: Codable, Sendable, Equatable {
@@ -451,7 +377,7 @@ public struct Member: Codable, Sendable, Equatable {
 }
 public enum ListKind: String, Codable, Sendable { case standard, groceries }
 public enum ListSort: String, Codable, Sendable { case manual, due, creation, priority, title }
-public struct ListDraft: Codable, Sendable, Equatable {
+public struct ListFields: Codable, Sendable, Equatable {
     public var name: String
     public var color: String?
     public var icon: String?
@@ -482,30 +408,20 @@ public struct ListPatch: Codable, Sendable, Equatable {
             throw Failure(.invalidInput, "Duplicate or conflicting fields/clear")
         }
     }
-    public func applying(to old: ReminderList, clear: [ListClear] = []) throws -> ListDraft {
+    public func applying(to old: ListFields, clear: [ListClear] = []) throws -> ListFields {
         try validate(clear: clear)
-        return ListDraft(name: name ?? old.name, color: clear.contains(.color) ? nil : color ?? old.color,
+        return ListFields(name: name ?? old.name, color: clear.contains(.color) ? nil : color ?? old.color,
             icon: clear.contains(.icon) ? nil : icon ?? old.icon, groupID: clear.contains(.groupID) ? nil : groupID ?? old.groupID,
             pinned: pinned ?? old.pinned, kind: kind ?? old.kind, sort: sort ?? old.sort, position: position)
     }
 }
 public struct ReminderList: Codable, Sendable, Equatable {
-    public var id: String, name: String
-    public var color: String?, icon: String?, groupID: String?
-    public var pinned: Bool, kind: ListKind, sort: ListSort, position: Position?
+    public var id: String
+    public var fields: ListFields
     public var isDefault: Bool, members: [Member]
-    public init(id: String, name: String, color: String? = nil, icon: String? = nil, groupID: String? = nil,
-                pinned: Bool = false, kind: ListKind = .standard, sort: ListSort = .manual, position: Position? = nil,
-                isDefault: Bool = false, members: [Member] = []) {
+    public init(id: String, fields: ListFields, isDefault: Bool = false, members: [Member] = []) {
         self.id = id
-        self.name = name
-        self.color = color
-        self.icon = icon
-        self.groupID = groupID
-        self.pinned = pinned
-        self.kind = kind
-        self.sort = sort
-        self.position = position
+        self.fields = fields
         self.isDefault = isDefault
         self.members = members
     }
@@ -581,7 +497,8 @@ public enum SmartFilter: Codable, Sendable, Equatable {
     case location(LocationFilter)
     /// Read preservation only; the backend must not reinterpret unknown native payloads.
     case unknown(key: String, payload: Data)
-    public var family: SmartListClear? {
+    public enum Family: String, Codable, Sendable, CaseIterable { case tags, date, priorities, flagged, lists, location }
+    public var family: Family? {
         switch self {
         case .tags: .tags
         case .date: .date
@@ -627,7 +544,10 @@ public struct SmartListDraft: Codable, Sendable, Equatable {
         self.name = name; self.color = color; self.icon = icon; self.match = match; self.filters = filters
     }
 }
-public enum SmartListClear: String, Codable, Sendable, CaseIterable { case color, icon, tags, date, priorities, flagged, lists, location }
+public enum SmartListClear: String, Codable, Sendable, CaseIterable {
+    case color, icon, tags, date, priorities, flagged, lists, location
+    public var filterFamily: SmartFilter.Family? { SmartFilter.Family(rawValue: rawValue) }
+}
 public struct SmartListPatch: Codable, Sendable, Equatable {
     public var name: String?, color: String?, icon: String?
     public var match: MatchMode?
@@ -635,8 +555,9 @@ public struct SmartListPatch: Codable, Sendable, Equatable {
     public init() {}
     public func validate(clear: [SmartListClear]) throws {
         guard self != SmartListPatch() || !clear.isEmpty else { throw Failure(.invalidInput, "Smart-list edit requires a change") }
-        let supplied = filters.compactMap(\.family) + (color == nil ? [] : [.color]) + (icon == nil ? [] : [.icon])
-        guard Set(clear).count == clear.count, Set(clear).isDisjoint(with: supplied) else {
+        let clearedFamilies = Set(clear.compactMap(\.filterFamily))
+        guard Set(clear).count == clear.count, clearedFamilies.isDisjoint(with: filters.compactMap(\.family)),
+              color == nil || !clear.contains(.color), icon == nil || !clear.contains(.icon) else {
             throw Failure(.invalidInput, "Duplicate or conflicting set/clear fields")
         }
         try Validation.appearance(name: name, color: color, icon: icon)
@@ -646,9 +567,10 @@ public struct SmartListPatch: Codable, Sendable, Equatable {
         try validate(clear: clear)
         let replacements = Dictionary(uniqueKeysWithValues: filters.compactMap { filter in filter.family.map { ($0, filter) } })
         let existing = Set(old.filters.compactMap(\.family))
-        let retained = old.filters.filter { $0.family.map { !clear.contains($0) } ?? true }
+        let clearedFamilies = Set(clear.compactMap(\.filterFamily))
+        let retained = old.filters.filter { $0.family.map { !clearedFamilies.contains($0) } ?? true }
         let merged = retained.map { $0.family.flatMap { replacements[$0] } ?? $0 }
-            + SmartListClear.allCases.filter { !existing.contains($0) }.compactMap { replacements[$0] }
+            + SmartFilter.Family.allCases.filter { !existing.contains($0) }.compactMap { replacements[$0] }
         let result = SmartListDraft(name: name ?? old.name,
             color: clear.contains(.color) ? nil : color ?? old.color, icon: clear.contains(.icon) ? nil : icon ?? old.icon,
             match: match ?? old.match, filters: merged)

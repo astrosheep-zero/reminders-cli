@@ -21,10 +21,6 @@ struct BatchItem<Payload: Codable & Sendable>: Codable, Sendable {
     var error: Failure?
     var warnings: [String]
     let mutated: Bool
-
-    func map<T>(_ transform: (Payload) -> T) -> BatchItem<T> {
-        BatchItem<T>(index: index, status: status, result: result.map(transform), error: error, warnings: warnings, mutated: mutated)
-    }
 }
 
 extension BatchItemResult {

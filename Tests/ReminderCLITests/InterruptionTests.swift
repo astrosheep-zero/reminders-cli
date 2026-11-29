@@ -123,7 +123,7 @@ final class AttachmentBackend: ReminderBackend {
     var attachment: ImageInput?
     func checkSupport(for command: Command) throws {}
     func catalog(_ scopes: Set<CatalogScope>, listID: String?) throws -> Catalog {
-        Catalog(lists: [ReminderList(id: "L", name: "Inbox", isDefault: true)])
+        Catalog(lists: [ReminderList(id: "L", fields: ListFields(name: "Inbox"), isDefault: true)])
     }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
         attachment = draft.images.first
@@ -131,7 +131,7 @@ final class AttachmentBackend: ReminderBackend {
     }
     func reminder(id: String) throws -> Reminder? {
         guard let image = attachment, id == "R" else { return nil }
-        return Reminder(id: id, title: "Upload", listID: "L",
+        return Reminder(id: id, fields: ReminderFields(title: "Upload", listID: "L"),
                         images: [ImageAttachment(id: "I", fileName: image.fileName, contentType: image.contentType, byteCount: image.bytes.count)])
     }
     func image(reminderID: String, imageID: String) throws -> ImageInput {

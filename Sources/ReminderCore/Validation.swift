@@ -16,7 +16,9 @@ public enum Validation {
             throw Failure(.invalidInput, "Due-from must precede due-before")
         }
         if !dueFilters.isEmpty && query.hasDueDate == false { throw Failure(.invalidInput, "Due filters conflict with no-due") }
-        if query.smartList != nil && (query.hasPostCriteria || query.completed != nil || query.text != nil || query.matching != nil || query.tags != nil || query.excludeTags != nil || query.tagMatch != nil || query.list != nil || query.flagged != nil || query.urgent != nil || query.repeating != nil || query.hasLocation != nil || query.hasDueDate != nil) {
+        if query.smartList != nil && (!dueFilters.isEmpty || query.priority != nil || query.completed != nil || query.text != nil
+            || query.matching != nil || query.tags != nil || query.excludeTags != nil || query.tagMatch != nil || query.list != nil
+            || query.flagged != nil || query.urgent != nil || query.repeating != nil || query.hasLocation != nil || query.hasDueDate != nil) {
             throw Failure(.invalidInput, "Smart list cannot be combined with search criteria")
         }
     }
@@ -57,10 +59,7 @@ public enum Validation {
             guard day >= due.day else { throw Failure(.invalidInput, "Repeat end precedes due date") }
         }
     }
-    public static func reminder(_ draft: ReminderDraft, listRequired: Bool = true) throws {
-        try reminder(draft, images: draft.images, listRequired: listRequired)
-    }
-    static func reminder(_ f: some ReminderState, images: [ImageInput], listRequired: Bool = true) throws {
+    public static func fields(_ f: ReminderFields, images: [ImageInput] = [], listRequired: Bool = true) throws {
         try name(f.title)
         guard !listRequired || !f.listID.isEmpty else { throw Failure(.invalidInput, "List is required") }
         try [f.due, f.start].compactMap { $0 }.forEach(date)
@@ -104,7 +103,7 @@ public enum Validation {
             throw Failure(.invalidInput, "Name must not be empty or contain NUL")
         }
     }
-    static func list(_ draft: ListDraft) throws { try appearance(name: draft.name, color: draft.color, icon: draft.icon) }
+    static func list(_ fields: ListFields) throws { try appearance(name: fields.name, color: fields.color, icon: fields.icon) }
     static func appearance(name: String?, color: String?, icon: String?) throws {
         if let name { try self.name(name) }
         if let color {
@@ -116,7 +115,7 @@ public enum Validation {
     }
     public static func filters(_ filters: [SmartFilter]) throws {
         guard !filters.isEmpty else { throw Failure(.invalidInput, "Smart lists require at least one filter") }
-        var families = Set<SmartListClear>()
+        var families = Set<SmartFilter.Family>()
         for filter in filters {
             guard let family = filter.family else { throw Failure(.unsupported, "Unknown smart filters are read-only") }
             guard families.insert(family).inserted else { throw Failure(.invalidInput, "Duplicate smart-filter family \(family.rawValue)") }

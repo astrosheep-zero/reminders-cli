@@ -106,7 +106,7 @@ Text `find` and `show` start each reminder with its ID, completion checkbox and 
 
 `--json` writes one envelope to stdout: `{"status":"ok|failed|unknown","result":…,"error":…,"warnings":[]}`. `result` and `error` are omitted when absent. Results have a `kind` discriminator. Mutation results put `affectedIDs`, `reminders`, `lists`, and `count` inside `mutation`. Errors contain `code`, `message`, `affectedIDs`, and, when available, `underlyingCode`.
 
-Reminder rows (`result.reminders[]` for `find` and `show`) have top-level keys such as `id`, `title`, `listID`, `completed`, `alerts`, and `version`. List rows (`result.lists[]` for `lists`) likewise expose `id`, `name`, `pinned`, `isDefault`, and `members` directly. The same record shapes appear under `result.catalog` and `result.mutation` where applicable. Absent optional properties are omitted.
+Reminder rows (`result.reminders[]` for `find` and `show`) have top-level keys such as `id`, `title`, `listID`, `completed`, `alerts`, and `version`. List rows (`result.lists[]` for `lists`) likewise expose `id`, `name`, `pinned`, `isDefault`, and `members` directly. The same record shapes appear under `result.catalog` and `result.mutation` where applicable. Mutation results include `count` (the number of affected IDs). Absent optional properties are omitted.
 
 A batch returns `kind:"batch"`, `completedCount` (successful items), `totalCount`, and zero-based `items` with status, result/error, warnings, and `mutated` (entered the mutation boundary, not proof of success). Skipped items are not in `items`. Worker diagnostics go to stderr.
 

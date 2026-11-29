@@ -60,26 +60,26 @@ public final class Operations: @unchecked Sendable {
             return .image(try backend.image(reminderID: item.id, imageID: image.id))
         case .create(var draft):
             let catalog = try backend.catalog([.lists])
-            if draft.listID.isEmpty {
-                if let parent = draft.parentID { draft.listID = try reminder(parent).listID }
+            if draft.fields.listID.isEmpty {
+                if let parent = draft.fields.parentID { draft.fields.listID = try reminder(parent).fields.listID }
                 else {
                     let defaults = catalog.lists.filter(\.isDefault)
                     guard defaults.count == 1 else { throw Failure(defaults.isEmpty ? .notFound : .ambiguous, "No unique default list") }
-                    draft.listID = defaults[0].id
+                    draft.fields.listID = defaults[0].id
                 }
             }
-            try resolveState(&draft, catalog: catalog)
-            try Validation.reminder(draft)
-            try relationships(draft, current: nil)
+            try resolveFields(&draft.fields, catalog: catalog)
+            try Validation.fields(draft.fields, images: draft.images)
+            try relationships(draft.fields, current: nil)
             // Recheck support with normalized values too (resolved list/account can affect capabilities).
             try backend.checkSupport(for: .create(draft))
             return .mutation(try mutate { try backend.createReminder(draft) })
         case .update(let reference, let version, let patch):
             let current = try reminder(reference)
             try check(current, version)
-            var projected = try patch.applying(to: current)
-            try resolveState(&projected, catalog: backend.catalog([.lists]))
-            try Validation.reminder(projected, images: patch.addImages)
+            var projected = try patch.applying(to: current.fields)
+            try resolveFields(&projected, catalog: backend.catalog([.lists]))
+            try Validation.fields(projected, images: patch.addImages)
             var resolved = patch
             resolved.removeImageIDs = try patch.removeImageIDs.map { id in
                 guard let image = current.images.first(where: { same($0.id, id) }) else { throw Failure(.notFound, "Image to remove not found") }
@@ -123,7 +123,7 @@ public final class Operations: @unchecked Sendable {
         guard matches.count == 1 else { throw Failure(matches.isEmpty ? .notFound : .ambiguous, "No unique match for \(input)") }
         return matches[0]
     }
-    private func resolveList(_ input: String, _ catalog: Catalog) throws -> ReminderList { try resolve(input, catalog.lists, id: \.id, name: \.name) }
+    private func resolveList(_ input: String, _ catalog: Catalog) throws -> ReminderList { try resolve(input, catalog.lists, id: \.id, name: \.fields.name) }
     private func reminder(_ input: String) throws -> Reminder {
         // Backend guarantees case-insensitive ID lookup. No whole-account scan is imposed for IDs.
         if let item = try backend.reminder(id: input) { return item }
@@ -140,7 +140,7 @@ public final class Operations: @unchecked Sendable {
         if let version, try item.version() != version { throw Failure(.conflict, "Reminder changed: \(item.id)") }
     }
     private func recheck(_ item: Reminder) throws { try check(byID(item.id), item.version()) }
-    private func resolveState(_ fields: inout some ReminderState, catalog: Catalog) throws {
+    private func resolveFields(_ fields: inout ReminderFields, catalog: Catalog) throws {
         let list = try resolveList(fields.listID, catalog); fields.listID = list.id
         if let parent = fields.parentID { fields.parentID = try reminder(parent).id }
         if let section = fields.sectionID {
@@ -153,8 +153,8 @@ public final class Operations: @unchecked Sendable {
                                             candidates, id: \.id, name: \.name).id
         }
     }
-    private func relationships(_ fields: some ReminderState, current: Reminder?) throws {
-        if let current, !same(current.listID, fields.listID), !current.childIDs.isEmpty {
+    private func relationships(_ fields: ReminderFields, current: Reminder?) throws {
+        if let current, !same(current.fields.listID, fields.listID), !current.childIDs.isEmpty {
             throw Failure(.invalidInput, "Cannot move a parent with children")
         }
         try validateParent(id: current?.id, parentID: fields.parentID, listID: fields.listID,
@@ -162,8 +162,8 @@ public final class Operations: @unchecked Sendable {
         if let position = fields.position {
             let neighbor = try byID(position.neighborID)
             guard current.map({ !same($0.id, neighbor.id) }) ?? true,
-                  same(neighbor.listID, fields.listID), same(neighbor.sectionID, fields.sectionID),
-                  same(neighbor.parentID, fields.parentID) else {
+                  same(neighbor.fields.listID, fields.listID), same(neighbor.fields.sectionID, fields.sectionID),
+                  same(neighbor.fields.parentID, fields.parentID) else {
                 throw Failure(.invalidInput, "Order neighbor must be distinct and in the same list, section and parent")
             }
         }
@@ -173,7 +173,7 @@ public final class Operations: @unchecked Sendable {
         guard let parentID else { return }
         guard id.map({ !same($0, parentID) }) ?? true else { throw Failure(.invalidInput, "Cannot parent a reminder to itself") }
         let parent = try byID(parentID)
-        guard parent.parentID == nil, same(parent.listID, listID), !hasChildren else {
+        guard parent.fields.parentID == nil, same(parent.fields.listID, listID), !hasChildren else {
             throw Failure(.invalidInput, "Parent must be top-level in the same list; nesting is limited to one level")
         }
     }
@@ -181,7 +181,7 @@ public final class Operations: @unchecked Sendable {
         var records = [root]
         for id in root.childIDs {
             let child = try byID(id)
-            guard same(child.parentID, root.id), same(child.listID, root.listID), child.childIDs.isEmpty else {
+            guard same(child.fields.parentID, root.id), same(child.fields.listID, root.fields.listID), child.childIDs.isEmpty else {
                 throw Failure(.conflict, "Child relationships changed")
             }
             records.append(child)
@@ -195,8 +195,8 @@ public final class Operations: @unchecked Sendable {
         try io { try journal.transaction { entries in
             entries.removeAll { recordIDs.contains($0.id.lowercased()) }
             for item in records {
-                entries.append(DeletionEntry(id: item.id, title: item.title, listID: item.listID,
-                                            parentID: item.parentID, time: now, state: .pending))
+                entries.append(DeletionEntry(id: item.id, title: item.fields.title, listID: item.fields.listID,
+                                            parentID: item.fields.parentID, time: now, state: .pending))
             }
         } }
         // The journal is intentionally retained even if this last optimistic check fails.
@@ -262,7 +262,7 @@ public final class Operations: @unchecked Sendable {
         // A restored subtask can also change its already-active parent. That
         // parent is auxiliary evidence, not another restored/deleted child.
         let restoredRoot = try byID(id)
-        let auxiliaryParentID = restoredRoot.parentID
+        let auxiliaryParentID = restoredRoot.fields.parentID
         // Journal membership is evidence of a past delete, not proof that an
         // arbitrary receipt ID belongs to this restored tree. Establish actual
         // subtree membership from the restored root before consulting entries.
@@ -279,20 +279,20 @@ public final class Operations: @unchecked Sendable {
         for affectedID in ids {
             // Do not compactMap: a missing child or a failed read invalidates confirmation.
             let item = try byID(affectedID)
-            guard same(item.listID, listID) else { throw Failure(.conflict, "Restored reminder is in unexpected list") }
+            guard same(item.fields.listID, listID) else { throw Failure(.conflict, "Restored reminder is in unexpected list") }
             if same(auxiliaryParentID, affectedID) {
-                guard !same(affectedID, id), item.parentID == nil, item.childIDs.contains(where: { same($0, id) }) else {
+                guard !same(affectedID, id), item.fields.parentID == nil, item.childIDs.contains(where: { same($0, id) }) else {
                     throw Failure(.conflict, "Auxiliary restore parent is not the active top-level parent of the restored root")
                 }
             } else {
                 let key = affectedID.lowercased()
-                guard same(affectedID, id) || (childKeys.contains(key) && same(item.parentID, id)) else {
+                guard same(affectedID, id) || (childKeys.contains(key) && same(item.fields.parentID, id)) else {
                     throw Failure(.conflict, "Restore receipt contains an unrelated record")
                 }
-                if let saved = savedByID[key]?.first, !same(item.parentID, saved.parentID) {
+                if let saved = savedByID[key]?.first, !same(item.fields.parentID, saved.parentID) {
                     throw Failure(.conflict, "Restored reminder has unexpected parent")
                 }
-                try validateParent(id: item.id, parentID: item.parentID, listID: item.listID,
+                try validateParent(id: item.id, parentID: item.fields.parentID, listID: item.fields.listID,
                                    hasChildren: !item.childIDs.isEmpty || savedParents.contains(item.id.lowercased()))
             }
             restored.append(item)
@@ -307,28 +307,28 @@ public final class Operations: @unchecked Sendable {
     }
     private func list(_ input: ListAction) throws -> MutationResult {
         let catalog = try backend.catalog([.lists])
-        func resolved(_ original: ListDraft, currentID: String? = nil) throws -> ListDraft {
+        func resolved(_ original: ListFields, currentID: String? = nil) throws -> ListFields {
             var f = original; try Validation.list(f)
             if let group = f.groupID { f.groupID = try resolve(group, backend.catalog([.groups]).groups, id: \.id, name: \.name).id }
             if let position = f.position {
                 let neighbor = try resolveList(position.neighborID, catalog)
-                guard neighbor.id != currentID, neighbor.groupID == f.groupID else { throw Failure(.invalidInput, "Invalid list order neighbor") }
+                guard neighbor.id != currentID, neighbor.fields.groupID == f.groupID else { throw Failure(.invalidInput, "Invalid list order neighbor") }
                 f.position = position.relative(to: neighbor.id)
             }
             return f
         }
         switch input {
         case .create(let f):
-            let draft = try resolved(f)
-            return try mutate { try backend.createList(draft) }
+            let fields = try resolved(f)
+            return try mutate { try backend.createList(fields) }
         case .update(let name, let patch, let clear):
-            let current = try resolveList(name, catalog), f = try resolved(patch.applying(to: current, clear: clear), currentID: current.id)
+            let current = try resolveList(name, catalog), f = try resolved(patch.applying(to: current.fields, clear: clear), currentID: current.id)
             return try mutate { try backend.updateList(id: current.id, fields: f) }
         case .delete(let name, _), .clearCompleted(let name, _):
             let id = try resolveList(name, catalog).id
             let all = try backend.reminders(listID: id)
             let isDelete: Bool; if case .delete = input { isDelete = true } else { isDelete = false }
-            var selected = all.filter { isDelete || $0.completed }
+            var selected = all.filter { isDelete || $0.fields.completed }
             var selectedIDs = Set(selected.map { $0.id.lowercased() })
             // Native parent deletion also deletes children, including incomplete children.
             for item in selected {
@@ -346,10 +346,10 @@ public final class Operations: @unchecked Sendable {
         let catalog = try backend.catalog([.groups, .lists]); let action: GroupAction
         switch input {
         case .create: action = input
-        case .update(let group, let name): action = .update(try resolve(group, catalog.groups, id: \.id, name: \.name).id, name: name)
+        case .rename(let group, let name): action = .rename(try resolve(group, catalog.groups, id: \.id, name: \.name).id, name: name)
         case .delete(let group, _):
             let id = try resolve(group, catalog.groups, id: \.id, name: \.name).id
-            guard !catalog.lists.contains(where: { same($0.groupID, id) }) else {
+            guard !catalog.lists.contains(where: { same($0.fields.groupID, id) }) else {
                 throw Failure(.invalidInput, "Group is not empty")
             }
             action = .delete(id, confirmed: true)
@@ -420,18 +420,18 @@ public final class Operations: @unchecked Sendable {
         case .catalog(let scope, let list):
             guard list == nil || scope == .sections else { throw Failure(.invalidInput, "List filter requires sections scope") }
         case .find(let query): try Validation.query(query)
-        case .create(let draft): try Validation.reminder(draft, listRequired: false)
+        case .create(let draft): try Validation.fields(draft.fields, images: draft.images, listRequired: false)
         case .update(_, let version, _), .complete(_, let version, _), .delete(_, let version):
             guard version != "" else { throw Failure(.invalidInput, "Expected version must not be empty") }
-        case .list(.create(let draft)): try Validation.list(draft)
+        case .list(.create(let fields)): try Validation.list(fields)
         case .list(.update(_, let patch, let clear)): try patch.validate(clear: clear)
-        case .group(.create(let name)), .group(.update(_, let name)), .template(.create(let name, _, _)), .template(.use(_, .some(let name))):
+        case .group(.create(let name)), .group(.rename(_, let name)), .template(.create(let name, _, _)), .template(.use(_, .some(let name))):
             try Validation.name(name)
         case .section(.create(_, let name, let position)):
             try Validation.name(name)
             if let position { try Validation.name(position.neighborID) }
         case .section(.update(_, _, let patch)): try patch.validate()
-        case .tag(.update(_, let name)): try Validation.tags([name])
+        case .tag(.rename(_, let name)): try Validation.tags([name])
         case .smartList(.create(let draft)):
             try Validation.appearance(name: draft.name, color: draft.color, icon: draft.icon)
             try Validation.filters(draft.filters)

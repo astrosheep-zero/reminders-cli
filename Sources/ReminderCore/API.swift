@@ -1,13 +1,13 @@
 import Foundation
 
 public enum ListAction: Codable, Sendable, Equatable {
-    case create(ListDraft)
+    case create(ListFields)
     case update(String, ListPatch, clear: [ListClear] = [])
     case clearCompleted(String, confirmed: Bool)
     case delete(String, confirmed: Bool)
 }
 public enum GroupAction: Codable, Sendable, Equatable {
-    case create(String), update(String, name: String), delete(String, confirmed: Bool)
+    case create(String), rename(String, name: String), delete(String, confirmed: Bool)
 }
 public enum SectionAction: Codable, Sendable, Equatable {
     case create(list: String, name: String, position: Position? = nil)
@@ -15,7 +15,7 @@ public enum SectionAction: Codable, Sendable, Equatable {
     case delete(list: String, section: String, confirmed: Bool)
 }
 public enum TagAction: Codable, Sendable, Equatable {
-    case update(String, name: String), delete(String, confirmed: Bool)
+    case rename(String, name: String), delete(String, confirmed: Bool)
 }
 public enum SmartListAction: Codable, Sendable, Equatable {
     case create(SmartListDraft), update(String, SmartListPatch, clear: [SmartListClear]), delete(String, confirmed: Bool)
@@ -45,16 +45,6 @@ public enum Command: Codable, Sendable, Equatable {
 }
 public enum ErrorCode: String, Codable, Sendable {
     case invalidInput, notFound, ambiguous, conflict, permission, sandbox, unsupported, outcomeUnknown, backend, io, `internal`
-    public var exitStatus: Int {
-        switch self {
-        case .invalidInput: 1
-        case .notFound, .ambiguous, .conflict: 2
-        case .permission, .sandbox: 3
-        case .unsupported: 4
-        case .outcomeUnknown: 5
-        case .backend, .io, .internal: 6
-        }
-    }
 }
 public struct Failure: Error, Codable, Sendable, Equatable {
     public var code: ErrorCode
@@ -76,16 +66,6 @@ public struct MutationResult: Codable, Sendable, Equatable {
         self.affectedIDs = affectedIDs
         self.reminders = reminders
         self.lists = lists
-    }
-    private enum CodingKeys: String, CodingKey { case affectedIDs, reminders, lists }
-    private enum ReceiptKey: String, CodingKey { case count }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(affectedIDs, forKey: .affectedIDs)
-        try c.encode(reminders, forKey: .reminders)
-        try c.encode(lists, forKey: .lists)
-        var receipt = encoder.container(keyedBy: ReceiptKey.self)
-        try receipt.encode(count, forKey: .count)
     }
 }
 public struct DeletedResult: Codable, Sendable, Equatable {
@@ -130,8 +110,8 @@ public protocol ReminderBackend: AnyObject {
     func deleteReminders(ids: [String]) throws -> MutationResult
     /// Restores root + saved children + any additional native children using the saved parent evidence.
     func restoreReminder(id: String, listID: String, knownChildIDs: [String], parentID: String?) throws -> MutationResult
-    func createList(_ draft: ListDraft) throws -> MutationResult
-    func updateList(id: String, fields: ListDraft) throws -> MutationResult
+    func createList(_ fields: ListFields) throws -> MutationResult
+    func updateList(id: String, fields: ListFields) throws -> MutationResult
     func deleteList(id: String) throws -> MutationResult
     func group(_ action: GroupAction) throws -> MutationResult
     func section(_ action: SectionAction) throws -> MutationResult
@@ -159,8 +139,8 @@ public extension ReminderBackend {
     func restoreReminder(id: String, listID: String, knownChildIDs: [String], parentID: String?) throws -> MutationResult {
         throw Failure(.unsupported, "Restore unavailable")
     }
-    func createList(_ draft: ListDraft) throws -> MutationResult { throw Failure(.unsupported, "List creation unavailable") }
-    func updateList(id: String, fields: ListDraft) throws -> MutationResult { throw Failure(.unsupported, "List update unavailable") }
+    func createList(_ fields: ListFields) throws -> MutationResult { throw Failure(.unsupported, "List creation unavailable") }
+    func updateList(id: String, fields: ListFields) throws -> MutationResult { throw Failure(.unsupported, "List update unavailable") }
     func deleteList(id: String) throws -> MutationResult { throw Failure(.unsupported, "List deletion unavailable") }
     func group(_ action: GroupAction) throws -> MutationResult { throw Failure(.unsupported, "Group mutation unavailable") }
     func section(_ action: SectionAction) throws -> MutationResult { throw Failure(.unsupported, "Section mutation unavailable") }

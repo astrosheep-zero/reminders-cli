@@ -58,29 +58,17 @@ struct ReminderNativeTests {
     }
     @Test func creationLiftsAllPresentFieldsThroughTheRealSparseTranslator() throws {
         let due = ReminderDate.localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0)
-        var draft = ReminderDraft(title: "T", listID: listID)
-        draft.notes = ""
-        draft.due = due
-        draft.start = .date(CalendarDate(2030, 2, 2))
-        draft.recurrence = Recurrence(frequency: .weekly)
-        draft.alerts = [EarlyAlert(before: 1, unit: .hours)]
-        draft.location = .gettingInCar
-        draft.contact = ContactAlert(phones: ["123"])
-        draft.url = "https://example.invalid"
-        draft.priority = .high
-        draft.urgent = true
-        draft.tags = ["tag"]
-        draft.parentID = id
-        draft.sectionID = "section"
-        draft.position = .before("neighbor")
-        draft.assigneeID = "member"
-        let actual = try Translation.creationFields(draft)
+        let fields = ReminderFields(title: "T", listID: listID, notes: "", due: due, start: .date(CalendarDate(2030, 2, 2)),
+            recurrence: Recurrence(frequency: .weekly), alerts: [EarlyAlert(before: 1, unit: .hours)],
+            location: .gettingInCar, contact: ContactAlert(phones: ["123"]), url: "https://example.invalid", priority: .high,
+            urgent: true, tags: ["tag"], parentID: id, sectionID: "section", position: .before("neighbor"), assigneeID: "member")
+        let actual = try Translation.creationFields(fields)
         #expect(Set(actual.keys) == Set(["title", "listID", "notes", "due", "start", "repeat", "early", "location", "contact", "url", "priority", "flagged", "urgent", "completed", "tags", "parentID", "sectionID", "position", "assigneeID"]))
         #expect(actual["notes"] as? String == ""); #expect(actual["flagged"] as? Bool == false)
         #expect(actual["due"] as? DateComponents == Translation.components(due))
         #expect(actual["early"] as? [[Int]] == [[1, -1]])
         #expect(actual["priority"] as? Int == 1); #expect(actual["assigneeID"] as? String == "member")
-        let defaults = try Translation.creationFields(ReminderDraft(title: "T", listID: listID))
+        let defaults = try Translation.creationFields(ReminderFields(title: "T", listID: listID))
         #expect(defaults["due"] == nil); #expect(defaults["notes"] == nil); #expect(defaults["position"] == nil)
         #expect(defaults["tags"] as? [String] == [])
     }
@@ -88,7 +76,7 @@ struct ReminderNativeTests {
         var patch = ReminderPatch(); patch.alerts = .set([EarlyAlert(before: 15, unit: .minutes), EarlyAlert(before: 2, unit: .weeks)])
         #expect(try Translation.patch(patch)["early"] as? [[Int]] == [[0, -15], [3, -2]])
         var raw = fixture(); raw["early"] = [[0, -15], [3, -2]]
-        #expect(try Translation.reminder(raw).alerts == [EarlyAlert(before: 15, unit: .minutes), EarlyAlert(before: 2, unit: .weeks)])
+        #expect(try Translation.reminder(raw).fields.alerts == [EarlyAlert(before: 15, unit: .minutes), EarlyAlert(before: 2, unit: .weeks)])
         raw["early"] = [[5, -1]]
         failure(.unsupported) { _ = try Translation.reminder(raw) }
     }

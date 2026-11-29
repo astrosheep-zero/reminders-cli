@@ -20,7 +20,7 @@ extension Arguments {
             patch.sort = try typed("sort", ListSort.init(rawValue:))
             patch.position = try position()
             if name == "lists add" {
-                return .list(.create(ListDraft(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
+                return .list(.create(ListFields(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
                     pinned: patch.pinned ?? false, kind: patch.kind ?? .standard, sort: patch.sort ?? .manual, position: patch.position)))
             }
             patch.name = try take("name")
@@ -34,11 +34,11 @@ extension Arguments {
             try patch.validate()
             return .section(.update(list: list, section: target, patch: patch))
         case "groups add": return .group(.create(try target()))
-        case "groups edit": return try .group(.update(target(), name: require("name")))
+        case "groups edit": return try .group(.rename(target(), name: require("name")))
         case "tags edit":
             let newName = try require("name")
             try Validation.tags([newName])
-            return try .tag(.update(target(), name: newName))
+            return try .tag(.rename(target(), name: newName))
         case "smart-lists add", "smart-lists edit":
             let target = try target()
             var patch = SmartListPatch()

@@ -1,5 +1,4 @@
 import Foundation
-import ReminderCore
 
 extension OutputEnvelope {
     func text() throws -> String {
@@ -47,22 +46,23 @@ private extension ResultDTO {
         }
     }
     func rows(_ values: [String]?) -> [String] { values.flatMap { $0.isEmpty ? nil : $0 } ?? ["No records."] }
-    static func reminder(_ item: Reminder) throws -> [String] {
-        let summary = ["\(item.id)  \(item.completed ? "[x]" : "[ ]") \(item.title)", item.due.map { "due=\($0.iso8601)" },
-            item.start.map { "start=\($0.iso8601)" }, item.priority == .none ? nil : "!\(item.priority.rawValue)",
-            item.flagged ? "[flagged]" : nil, item.urgent ? "[urgent]" : nil,
-            item.tags.isEmpty ? nil : item.tags.map { "#" + $0 }.joined(separator: ","),
-            "list=\(item.listID)", "version=\(try item.version())"].compactMap { $0 }.joined(separator: "  ")
+    static func reminder(_ row: ReminderRow) throws -> [String] {
+        let item = row.reminder, fields = item.fields
+        let summary = ["\(item.id)  \(fields.completed ? "[x]" : "[ ]") \(fields.title)", fields.due.map { "due=\($0.iso8601)" },
+            fields.start.map { "start=\($0.iso8601)" }, fields.priority == .none ? nil : "!\(fields.priority.rawValue)",
+            fields.flagged ? "[flagged]" : nil, fields.urgent ? "[urgent]" : nil,
+            fields.tags.isEmpty ? nil : fields.tags.map { "#" + $0 }.joined(separator: ","),
+            "list=\(fields.listID)", "version=\(row.version)"].compactMap { $0 }.joined(separator: "  ")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func render(_ value: (any Encodable)?) throws -> String? {
             try value.map { String(decoding: try encoder.encode($0), as: UTF8.self) }
         }
         let details: [(String, String?)] = try [
-            ("notes", item.notes), ("url", item.url), ("recurrence", render(item.recurrence)),
-            ("alerts", item.alerts.isEmpty ? nil : item.alerts.map { "\($0.before) \($0.unit.rawValue) before" }.joined(separator: ", ")),
-            ("location", render(item.location)), ("contact", render(item.contact)),
-            ("parentID", item.parentID), ("sectionID", item.sectionID), ("assigneeID", item.assigneeID), ("position", render(item.position)),
+            ("notes", fields.notes), ("url", fields.url), ("recurrence", render(fields.recurrence)),
+            ("alerts", fields.alerts.isEmpty ? nil : fields.alerts.map { "\($0.before) \($0.unit.rawValue) before" }.joined(separator: ", ")),
+            ("location", render(fields.location)), ("contact", render(fields.contact)),
+            ("parentID", fields.parentID), ("sectionID", fields.sectionID), ("assigneeID", fields.assigneeID), ("position", render(fields.position)),
             ("images", item.images.isEmpty ? nil : render(item.images)), ("childIDs", item.childIDs.joined(separator: ", ")),
             ("creationDate", item.creationDate?.ISO8601Format()), ("lastModifiedDate", item.lastModifiedDate?.ISO8601Format()),
             ("completionDate", item.completionDate?.ISO8601Format())]
@@ -71,10 +71,11 @@ private extension ResultDTO {
             return "  \(name): " + value.replacingOccurrences(of: "\n", with: "\n    ")
         }
     }
-    static func list(_ list: ReminderList) -> String {
+    static func list(_ row: ListRow) -> String {
+        let list = row.list, fields = list.fields
         let members = list.members.map { "\($0.name)(\($0.id))" }.joined(separator: ",")
-        return ["\(list.id)  \(list.name)", list.isDefault ? "[default]" : nil, list.pinned ? "[pinned]" : nil,
-            list.groupID.map { "group=\($0)" }, list.color.map { "color=\($0)" }, list.icon.map { "icon=\($0)" },
+        return ["\(list.id)  \(fields.name)", list.isDefault ? "[default]" : nil, fields.pinned ? "[pinned]" : nil,
+            fields.groupID.map { "group=\($0)" }, fields.color.map { "color=\($0)" }, fields.icon.map { "icon=\($0)" },
             members.isEmpty ? nil : "members=\(members)"].compactMap { $0 }.joined(separator: "  ")
     }
 }

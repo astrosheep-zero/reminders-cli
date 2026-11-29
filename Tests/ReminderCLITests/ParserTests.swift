@@ -19,25 +19,25 @@ struct ParserTests {
             "--parent", "P", "--section", "S", "--after", "Other trip", "--assignee", "me", "--url=https://example.test",
             "--tags=travel,work", "--tag", "urgent", "--flagged", "--urgent", "--no-completed", "--priority", "high"])
         #expect(commands.count == 2)
-        var expected = ReminderDraft(title: "Trip", listID: "Inbox")
-        expected.due = .localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0)
-        expected.start = .date(CalendarDate(2030, 2, 2))
-        expected.recurrence = Recurrence(frequency: .monthly, interval: 2,
+        var expected = ReminderDraft(fields: ReminderFields(title: "Trip", listID: "Inbox"))
+        expected.fields.due = .localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0)
+        expected.fields.start = .date(CalendarDate(2030, 2, 2))
+        expected.fields.recurrence = Recurrence(frequency: .monthly, interval: 2,
             weekdays: [RecurrenceDay(.monday, ordinal: 1), RecurrenceDay(.friday, ordinal: -1)], monthDays: [1, 15], months: [1, 12], end: .until(CalendarDate(2031, 1, 1)))
-        expected.alerts = [EarlyAlert(before: 30, unit: .minutes), EarlyAlert(before: 2, unit: .hours), EarlyAlert(before: 1, unit: .months)]
-        expected.location = .place(title: "Station", latitude: 31.2, longitude: -121.5, radius: 100, address: "Central", when: .leaving)
-        expected.contact = ContactAlert(phones: ["+1234,+5678", "+9876"], emails: ["a@example.test"])
-        expected.url = "https://example.test"
-        expected.priority = .high
-        expected.flagged = true
-        expected.urgent = true
-        expected.tags = ["travel", "work", "urgent"]
-        expected.parentID = "P"
-        expected.sectionID = "S"
-        expected.position = .after("Other trip")
-        expected.assigneeID = "me"
+        expected.fields.alerts = [EarlyAlert(before: 30, unit: .minutes), EarlyAlert(before: 2, unit: .hours), EarlyAlert(before: 1, unit: .months)]
+        expected.fields.location = .place(title: "Station", latitude: 31.2, longitude: -121.5, radius: 100, address: "Central", when: .leaving)
+        expected.fields.contact = ContactAlert(phones: ["+1234,+5678", "+9876"], emails: ["a@example.test"])
+        expected.fields.url = "https://example.test"
+        expected.fields.priority = .high
+        expected.fields.flagged = true
+        expected.fields.urgent = true
+        expected.fields.tags = ["travel", "work", "urgent"]
+        expected.fields.parentID = "P"
+        expected.fields.sectionID = "S"
+        expected.fields.position = .after("Other trip")
+        expected.fields.assigneeID = "me"
         var second = expected
-        second.title = "Hotel"
+        second.fields.title = "Hotel"
         #expect(commands == [.create(expected), .create(second)])
     }
 
@@ -79,12 +79,12 @@ struct ParserTests {
         exact.due = .date(CalendarDate(2030, 2, 3))
         #expect(try operations(["find", "--due=2030-02-03"]) == [.find(exact)])
         #expect(try operations(["lists", "add", "Work", "--pinned", "--sort=due", "--kind=groceries", "--after=Inbox"]) ==
-            [.list(.create(ListDraft(name: "Work", pinned: true, kind: .groceries, sort: .due, position: .after("Inbox"))))])
+            [.list(.create(ListFields(name: "Work", pinned: true, kind: .groceries, sort: .due, position: .after("Inbox"))))])
         #expect(try operations(["lists", "clear-completed", "L", "-y"]) == [.list(.clearCompleted("L", confirmed: true))])
         #expect(try operations(["sections", "add", "Later", "--list=L", "--after=Today"]) == [.section(.create(list: "L", name: "Later", position: .after("Today")))])
         #expect(try operations(["sections", "edit", "S", "--list=L", "--before=Next"]) == [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .before("Next"))))])
-        #expect(try operations(["groups", "edit", "Old", "--name", "New"]) == [.group(.update("Old", name: "New"))])
-        #expect(try operations(["tags", "edit", "old", "--name=new"]) == [.tag(.update("old", name: "new"))])
+        #expect(try operations(["groups", "edit", "Old", "--name", "New"]) == [.group(.rename("Old", name: "New"))])
+        #expect(try operations(["tags", "edit", "old", "--name=new"]) == [.tag(.rename("old", name: "new"))])
         #expect(try operations(["templates", "add", "Weekly", "--from-list", "Work", "--include-completed"]) == [.template(.create(name: "Weekly", list: "Work", includeCompleted: true))])
     }
 

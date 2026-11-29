@@ -22,8 +22,8 @@ enum SmartFilters {
         let merged = try patch.applying(to: current, clear: clear)
         let appearances: [String: Any?] = ["name": patch.name, "color": try Translation.color(patch.color), "icon": patch.icon]
         var result = appearances.compactMapValues { $0 }
-        for field in clear where field == .color || field == .icon { result[field.rawValue] = NSNull() }
-        if patch.match != nil || !patch.filters.isEmpty || clear.contains(where: { $0 != .color && $0 != .icon }) {
+        for field in clear where field.filterFamily == nil { result[field.rawValue] = NSNull() }
+        if patch.match != nil || !patch.filters.isEmpty || clear.contains(where: { $0.filterFamily != nil }) {
             result["filterData"] = try data(merged.filters, match: merged.match)
         }
         return result

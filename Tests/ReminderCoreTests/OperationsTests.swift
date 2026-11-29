@@ -6,8 +6,8 @@ import Testing
 private final class MemoryBackend: ReminderBackend {
     var items: [String: Reminder] = [:]
     var deletedItems: [String: Reminder] = [:]
-    var data = Catalog(lists: [ReminderList(id: "L1", name: "Inbox", isDefault: true),
-                               ReminderList(id: "L2", name: "Work")],
+    var data = Catalog(lists: [ReminderList(id: "L1", fields: ListFields(name: "Inbox"), isDefault: true),
+                               ReminderList(id: "L2", fields: ListFields(name: "Work"))],
                        groups: [NamedEntity(id: "G1", name: "Group")],
                        sections: [Section(id: "S1", name: "First", listID: "L1"), Section(id: "S2", name: "Second", listID: "L1")],
                        tags: [Tag(name: "work")], smartLists: [SmartList(id: "SM1", name: "Smart", filters: [.flagged(true)])],
@@ -61,12 +61,12 @@ private final class MemoryBackend: ReminderBackend {
     func reminders(listID: String?) throws -> [Reminder] {
         enumerationLists.append(listID)
         if let error = enumerationError ?? readError { throw error }
-        return items.values.filter { listID == nil || $0.listID == listID }.sorted { $0.id < $1.id }
+        return items.values.filter { listID == nil || $0.fields.listID == listID }.sorted { $0.id < $1.id }
     }
     func reminders(matchingTitle: String) throws -> [Reminder] {
         titleQueries.append(matchingTitle)
         if let readError { throw readError }
-        return titleCandidates ?? items.values.filter { $0.title == matchingTitle }.sorted { $0.id < $1.id }
+        return titleCandidates ?? items.values.filter { $0.fields.title == matchingTitle }.sorted { $0.id < $1.id }
     }
     func reminder(id: String) throws -> Reminder? {
         lookupCount += 1; try lookup?(id)
@@ -88,17 +88,14 @@ private final class MemoryBackend: ReminderBackend {
     }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
         try begin()
-        let item = Reminder(id: "created", title: draft.title, listID: draft.listID, notes: draft.notes, due: draft.due,
-            start: draft.start, recurrence: draft.recurrence, alerts: draft.alerts, location: draft.location, contact: draft.contact,
-            url: draft.url, priority: draft.priority, flagged: draft.flagged, urgent: draft.urgent, completed: draft.completed,
-            tags: draft.tags, parentID: draft.parentID, sectionID: draft.sectionID, position: draft.position, assigneeID: draft.assigneeID)
+        let item = Reminder(id: "created", fields: draft.fields)
         items[item.id] = item
         return MutationResult(affectedIDs: [item.id], reminders: [item])
     }
     func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
         try begin()
         patches.append(patch)
-        items[id] = try patch.applying(to: items[id]!)
+        items[id]!.fields = try patch.applying(to: items[id]!.fields)
         items[id]!.images.removeAll { patch.removeImageIDs.contains($0.id) }
         return MutationResult(affectedIDs: [id], reminders: [items[id]!])
     }
@@ -115,21 +112,21 @@ private final class MemoryBackend: ReminderBackend {
         for id in ids {
             if hideRestoredChild && id != ids[0] { continue }
             guard var item = deletedItems.removeValue(forKey: id) else { continue }
-            item.listID = listID
-            if detachRestoredChild && id != ids[0] { item.parentID = nil }
-            if id == ids[0], let parentID { item.parentID = parentID }
+            item.fields.listID = listID
+            if detachRestoredChild && id != ids[0] { item.fields.parentID = nil }
+            if id == ids[0], let parentID { item.fields.parentID = parentID }
             items[id] = item
-            if let parent = item.parentID, items[parent] != nil, !items[parent]!.childIDs.contains(id) {
+            if let parent = item.fields.parentID, items[parent] != nil, !items[parent]!.childIDs.contains(id) {
                 items[parent]!.childIDs.append(id)
             }
         }
         return MutationResult(affectedIDs: ids + restoreAuxiliaryIDs)
     }
-    var listUpdates: [(String, ListDraft)] = []
-    func createList(_ fields: ListDraft) throws -> MutationResult {
+    var listUpdates: [(String, ListFields)] = []
+    func createList(_ fields: ListFields) throws -> MutationResult {
         try begin(); actions.append(.list(.create(fields))); return MutationResult(affectedIDs: ["list"])
     }
-    func updateList(id: String, fields: ListDraft) throws -> MutationResult {
+    func updateList(id: String, fields: ListFields) throws -> MutationResult {
         try begin(); listUpdates.append((id, fields)); return MutationResult(affectedIDs: [id])
     }
     func deleteList(id: String) throws -> MutationResult {
@@ -165,7 +162,7 @@ struct OperationsTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let backend = MemoryBackend()
-        backend.items["R1"] = Reminder(id: "R1", title: "Task", listID: "L1")
+        backend.items["R1"] = Reminder(id: "R1", fields: ReminderFields(title: "Task", listID: "L1"))
         try body(backend, directory.appendingPathComponent("deleted.json"))
     }
     @Test func catalogScopesSeparateResolutionFromUnrelatedFamilies() throws {
@@ -178,14 +175,14 @@ struct OperationsTests {
             backend.catalogScopes = []
             #expect(engine.execute(.catalog(.lists)).status == .ok)
             #expect(engine.execute(.catalog(.all)).status == .ok)
-            #expect(engine.execute(.tag(.update("work", name: "job"))).status == .ok)
+            #expect(engine.execute(.tag(.rename("work", name: "job"))).status == .ok)
             #expect(backend.catalogScopes == [[.lists], [.all]])
         }
     }
     @Test func tagMutationPassesNativeAliasWithoutCatalogRead() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
-            let rename = TagAction.update("WoRk", name: "JOB")
+            let rename = TagAction.rename("WoRk", name: "JOB")
             let delete = TagAction.delete("wOrK", confirmed: true)
             backend.unsupported = true
             let refused = engine.execute(.tag(rename))
@@ -200,7 +197,7 @@ struct OperationsTests {
     }
     @Test func restoredChildReceiptAllowsOnlyItsActualActiveParentAndKeepsParentJournal() throws {
         try fixture { backend, url in
-            let child = Reminder(id: "CHILD", title: "Child", listID: "L1", parentID: "R1")
+            let child = Reminder(id: "CHILD", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             backend.deletedItems[child.id] = child
             backend.restoreAuxiliaryIDs = ["R1"]
             let journal = DeletionJournal(url: url)
@@ -215,9 +212,9 @@ struct OperationsTests {
             #expect(try journal.read().map(\.id) == ["R1"])
         }
         try fixture { backend, url in
-            let child = Reminder(id: "CHILD", title: "Child", listID: "L1", parentID: "R1")
+            let child = Reminder(id: "CHILD", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             backend.deletedItems[child.id] = child
-            backend.items["OTHER"] = Reminder(id: "OTHER", title: "Unrelated", listID: "L1")
+            backend.items["OTHER"] = Reminder(id: "OTHER", fields: ReminderFields(title: "Unrelated", listID: "L1"))
             backend.restoreAuxiliaryIDs = ["OTHER"]
             let journal = DeletionJournal(url: url)
             try journal.transaction { entries in entries = [DeletionEntry(id: child.id, title: "Child", listID: "L1", parentID: "R1", time: Date(), state: .confirmed)] }
@@ -228,9 +225,9 @@ struct OperationsTests {
     }
     @Test func journaledUnrelatedRestoreReceiptNeverBecomesSubtreeOrCompactedEvidence() throws {
         try fixture { backend, url in
-            let child = Reminder(id: "CHILD", title: "Child", listID: "L1", parentID: "R1")
+            let child = Reminder(id: "CHILD", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             backend.deletedItems[child.id] = child
-            backend.items["OTHER"] = Reminder(id: "OTHER", title: "Unrelated", listID: "L1")
+            backend.items["OTHER"] = Reminder(id: "OTHER", fields: ReminderFields(title: "Unrelated", listID: "L1"))
             backend.restoreAuxiliaryIDs = ["R1", "OTHER"]
             let journal = DeletionJournal(url: url)
             let saved = [
@@ -265,7 +262,7 @@ struct OperationsTests {
     }
     @Test func sectionCatalogResolvesExactListBeforeScopedNativeRead() throws {
         try fixture { backend, url in
-            backend.data.lists[0].name = "Home:Today"
+            backend.data.lists[0].fields.name = "Home:Today"
             backend.data.sections.append(Section(id: "OTHER", name: "Elsewhere", listID: "L2"))
             let engine = Operations(backend: backend, journalURL: url)
             let result = engine.execute(.catalog(.sections, list: "Home:Today"))
@@ -274,7 +271,7 @@ struct OperationsTests {
             backend.catalogScopes = []; backend.sectionLists = []
             #expect(engine.execute(.catalog(.sections, list: "missing")).error?.code == .notFound)
             #expect(backend.catalogScopes == [[.lists]]); #expect(backend.sectionLists.isEmpty)
-            backend.data.lists[1].name = "Home:Today"
+            backend.data.lists[1].fields.name = "Home:Today"
             #expect(engine.execute(.catalog(.sections, list: "Home:Today")).error?.code == .ambiguous)
             #expect(engine.execute(.catalog(.sections, list: "l1")).status == .ok)
             #expect(engine.execute(.catalog(.tags, list: "L1")).error?.code == .invalidInput)
@@ -283,8 +280,8 @@ struct OperationsTests {
     @Test func reminderCreationAndSectionEditsReadOnlyNeededContainers() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
-            var draft = ReminderDraft(title: "New", listID: "Inbox")
-            draft.sectionID = "First"
+            var draft = ReminderDraft(fields: ReminderFields(title: "New", listID: "Inbox"))
+            draft.fields.sectionID = "First"
             #expect(engine.execute(.create(draft)).status == .ok)
             #expect(backend.catalogScopes == [[.lists], [.sections]]); #expect(backend.sectionLists == ["L1"])
             backend.catalogScopes = []; backend.sectionLists = []
@@ -296,10 +293,9 @@ struct OperationsTests {
     }
     @Test func sparseListEditPreservesOmissionsAndExplicitFalseOrClear() throws {
         try fixture { backend, url in
-            let old = ListDraft(name: "Inbox", color: "blue", icon: "star", groupID: "G1", pinned: true,
+            let old = ListFields(name: "Inbox", color: "blue", icon: "star", groupID: "G1", pinned: true,
                 kind: .groceries, sort: .priority, position: .before("L2"))
-            backend.data.lists[0] = ReminderList(id: "L1", name: "Inbox", color: "blue", icon: "star", groupID: "G1", pinned: true,
-                kind: .groceries, sort: .priority, position: .before("L2"), isDefault: true)
+            backend.data.lists[0] = ReminderList(id: "L1", fields: old, isDefault: true)
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ListPatch(); patch.name = "Renamed"
             #expect(engine.execute(.list(.update("Inbox", patch))).status == .ok)
@@ -364,7 +360,7 @@ struct OperationsTests {
     @Test func titleLookupAndExhaustiveReadsProtectDeletion() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
-            backend.items["R2"] = Reminder(id: "R2", title: "Task", listID: "L2", completed: true)
+            backend.items["R2"] = Reminder(id: "R2", fields: ReminderFields(title: "Task", listID: "L2", completed: true))
             #expect(engine.execute(.show("Task")).error?.code == .ambiguous)
             #expect(backend.titleQueries == ["Task"])
             #expect(backend.enumerationLists.isEmpty)
@@ -378,7 +374,7 @@ struct OperationsTests {
     @Test func titleResolutionUsesNativeCandidatesWithoutFiltering() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
-            let candidate = Reminder(id: "R2", title: "Different native match", listID: "L2", completed: true)
+            let candidate = Reminder(id: "R2", fields: ReminderFields(title: "Different native match", listID: "L2", completed: true))
             backend.titleCandidates = [candidate]
             #expect(engine.execute(.show("requested title")).result == .reminders([candidate]))
             #expect(backend.titleQueries == ["requested title"])
@@ -395,24 +391,24 @@ struct OperationsTests {
             #expect(engine.execute(.show("r1")).status == .ok)
             #expect(backend.lookupCount == 1) // ID did not demand an account scan
             #expect(engine.execute(.show("task")).error?.code == .notFound)
-            backend.items["R2"] = Reminder(id: "R2", title: "Task", listID: "L1")
+            backend.items["R2"] = Reminder(id: "R2", fields: ReminderFields(title: "Task", listID: "L1"))
             #expect(engine.execute(.show("Task")).error?.code == .ambiguous)
-            backend.data.lists.append(ReminderList(id: "L3", name: "Inbox"))
-            #expect(engine.execute(.create(ReminderDraft(title: "New", listID: "Inbox"))).error?.code == .ambiguous)
+            backend.data.lists.append(ReminderList(id: "L3", fields: ListFields(name: "Inbox")))
+            #expect(engine.execute(.create(ReminderDraft(fields: ReminderFields(title: "New", listID: "Inbox")))).error?.code == .ambiguous)
             #expect(backend.mutationCalls == 0)
         }
     }
     @Test func creationInheritsParentOrUsesUniqueDefaultList() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
-            var draft = ReminderDraft(title: "New", listID: "")
+            var draft = ReminderDraft(fields: ReminderFields(title: "New", listID: ""))
             #expect(engine.execute(.create(draft)).status == .ok)
-            #expect(backend.items["created"]?.listID == "L1")
-            backend.items["R1"]!.listID = "L2"; draft.parentID = "R1"
+            #expect(backend.items["created"]?.fields.listID == "L1")
+            backend.items["R1"]!.fields.listID = "L2"; draft.fields.parentID = "R1"
             backend.data.lists[0].isDefault = false
             #expect(engine.execute(.create(draft)).status == .ok)
-            #expect(backend.items["created"]?.listID == "L2")
-            draft.parentID = nil
+            #expect(backend.items["created"]?.fields.listID == "L2")
+            draft.fields.parentID = nil
             #expect(engine.execute(.create(draft)).error?.code == .notFound)
             backend.data.lists[0].isDefault = true; backend.data.lists[1].isDefault = true
             #expect(engine.execute(.create(draft)).error?.code == .ambiguous)
@@ -426,7 +422,7 @@ struct OperationsTests {
             #expect(engine.execute(.update(id: "R1", version: "old", patch: patch)).error?.code == .conflict)
             let version = try backend.items["R1"]!.version()
             backend.lookup = { id in
-                if backend.lookupCount == 3 { backend.items[id]?.alerts = [EarlyAlert(before: 5, unit: .minutes)] }
+                if backend.lookupCount == 3 { backend.items[id]?.fields.alerts = [EarlyAlert(before: 5, unit: .minutes)] }
             }
             #expect(engine.execute(.update(id: "R1", version: version, patch: patch)).error?.code == .conflict)
             #expect(backend.mutationCalls == 0)
@@ -446,16 +442,16 @@ struct OperationsTests {
                 #expect(engine.execute(command("")).error?.code == .invalidInput)
                 backend.lookupCount = 0
                 backend.lookup = { id in
-                    if backend.lookupCount == 2 { backend.items[id]?.title += "!" }
+                    if backend.lookupCount == 2 { backend.items[id]?.fields.title += "!" }
                 }
                 #expect(engine.execute(command(nil)).error?.code == .conflict)
                 #expect(backend.mutationCalls == 0)
             }
             backend.lookup = nil
             #expect(engine.execute(commands[0](nil)).status == .ok)
-            #expect(backend.items["R1"]?.notes == "edited")
+            #expect(backend.items["R1"]?.fields.notes == "edited")
             #expect(engine.execute(commands[1](nil)).status == .ok)
-            #expect(backend.items["R1"]?.completed == true)
+            #expect(backend.items["R1"]?.fields.completed == true)
             #expect(engine.execute(commands[2](nil)).status == .ok)
             #expect(backend.deletedItems["R1"] != nil)
         }
@@ -474,37 +470,39 @@ struct OperationsTests {
         }
     }
     @Test func testVersionCoversEveryEditableFieldAndImageMetadata() throws {
-        let original = Reminder(id: "R", title: "T", listID: "L")
+        let original = Reminder(id: "R", fields: ReminderFields(title: "T", listID: "L"))
         let version = try original.version()
         let changes: [(inout Reminder) -> Void] = [
-            { $0.title = "N" }, { $0.listID = "M" }, { $0.notes = "n" },
-            { $0.due = .date(CalendarDate(2026, 1, 1)) }, { $0.start = .date(CalendarDate(2025, 1, 1)) },
-            { $0.recurrence = Recurrence(frequency: .daily) },
-            { $0.alerts = [EarlyAlert(before: 1, unit: .hours)] },
-            { $0.location = .gettingInCar }, { $0.contact = ContactAlert(phones: ["1"]) },
-            { $0.url = "https://example.test" }, { $0.priority = .high }, { $0.flagged = true },
-            { $0.urgent = true }, { $0.completed = true }, { $0.tags = ["tag"] },
-            { $0.parentID = "P" }, { $0.sectionID = "S" }, { $0.position = .after("A") },
-            { $0.assigneeID = "M" }, { $0.childIDs = ["C"] },
+            { $0.fields.title = "N" }, { $0.fields.listID = "M" }, { $0.fields.notes = "n" },
+            { $0.fields.due = .date(CalendarDate(2026, 1, 1)) }, { $0.fields.start = .date(CalendarDate(2025, 1, 1)) },
+            { $0.fields.recurrence = Recurrence(frequency: .daily) },
+            { $0.fields.alerts = [EarlyAlert(before: 1, unit: .hours)] },
+            { $0.fields.location = .gettingInCar }, { $0.fields.contact = ContactAlert(phones: ["1"]) },
+            { $0.fields.url = "https://example.test" }, { $0.fields.priority = .high }, { $0.fields.flagged = true },
+            { $0.fields.urgent = true }, { $0.fields.completed = true }, { $0.fields.tags = ["tag"] },
+            { $0.fields.parentID = "P" }, { $0.fields.sectionID = "S" }, { $0.fields.position = .after("A") },
+            { $0.fields.assigneeID = "M" }, { $0.childIDs = ["C"] },
             { $0.images = [ImageAttachment(id: "I", fileName: "x", contentType: "image/png", byteCount: 2)] }
         ]
         for change in changes { var item = original; change(&item); #expect(try item.version() != version) }
         let bytes = try JSONEncoder().encode(original)
         let json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        #expect(Set(json.keys) == ["id", "title", "listID", "alerts", "priority", "flagged", "urgent", "completed", "tags", "images", "childIDs"])
+        #expect(Set(json.keys) == ["id", "fields", "images", "childIDs"])
+        let fields = try #require(json["fields"] as? [String: Any])
+        #expect(Set(fields.keys) == ["title", "listID", "alerts", "priority", "flagged", "urgent", "completed", "tags"])
         #expect(try JSONDecoder().decode(Reminder.self, from: bytes).version() == version)
         #expect(version.count == 64)
     }
     @Test func testPatchAbsentSetClearAndCompletion() throws {
         try fixture { backend, url in
-            backend.items["R1"]!.notes = "old"
+            backend.items["R1"]!.fields.notes = "old"
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.notes = .clear; patch.flagged = .set(true)
             let result = engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch))
-            #expect(result.status == .ok); #expect(backend.items["R1"]!.notes == nil)
-            #expect(backend.items["R1"]!.title == "Task"); #expect(backend.items["R1"]!.flagged)
+            #expect(result.status == .ok); #expect(backend.items["R1"]!.fields.notes == nil)
+            #expect(backend.items["R1"]!.fields.title == "Task"); #expect(backend.items["R1"]!.fields.flagged)
             #expect(engine.execute(.complete(id: "R1", version: try backend.items["R1"]!.version(), completed: true)).status == .ok)
-            #expect(backend.items["R1"]!.completed)
+            #expect(backend.items["R1"]!.fields.completed)
             patch.title = .clear
             #expect(engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch)).error?.code == .invalidInput)
         }
@@ -517,15 +515,15 @@ struct OperationsTests {
                 return engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch)).error?.code
             }
             #expect(try update { $0.parentID = .set("R1") } == .invalidInput)
-            backend.items["P"] = Reminder(id: "P", title: "P", listID: "L2")
+            backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "P", listID: "L2"))
             #expect(try update { $0.parentID = .set("P") } == .invalidInput)
-            backend.items["P"]!.listID = "L1"; backend.items["P"]!.parentID = "TOP"
+            backend.items["P"]!.fields.listID = "L1"; backend.items["P"]!.fields.parentID = "TOP"
             #expect(try update { $0.parentID = .set("P") } == .invalidInput)
             backend.items["R1"]!.childIDs = ["C"]
             #expect(try update { $0.listID = .set("L2") } == .invalidInput)
             backend.items["R1"]!.childIDs = []
             #expect(try update { $0.sectionID = .set("not-real") } == .notFound)
-            backend.items["P"]!.parentID = nil; backend.items["P"]!.sectionID = "S1"
+            backend.items["P"]!.fields.parentID = nil; backend.items["P"]!.fields.sectionID = "S1"
             #expect(try update { $0.position = .set(.after("P")) } == .invalidInput)
             #expect(try update { $0.sectionID = .set("First"); $0.position = .set(.after("P")) } == nil)
         }
@@ -533,30 +531,31 @@ struct OperationsTests {
     @Test func testRecurrenceCivilDateRichFieldsAndBytesRoundTrip() throws {
         try fixture { (backend: MemoryBackend, url: URL) throws in
             backend.data.lists[0].members = [Member(id: "M1", name: "Joined", isCurrentUser: true)]
-            var f = ReminderDraft(title: "Recurring", listID: "Inbox", images: [ImageInput(fileName: "x.png", contentType: "image/png", bytes: Data([1, 2, 3]))])
-            f.due = .localDateTime(CalendarDate(2026, 11, 1), hour: 9, minute: 30, second: 0)
-            f.start = .date(CalendarDate(2026, 10, 31))
-            f.recurrence = Recurrence(frequency: .monthly, weekdays: [RecurrenceDay(.monday, ordinal: -1)], end: .count(5))
-            f.alerts = [EarlyAlert(before: 15, unit: .minutes)]
-            f.location = .gettingOutOfCar
-            f.contact = ContactAlert(emails: ["person@example.test"])
-            f.urgent = true
-            f.assigneeID = "me"
+            var f = ReminderDraft(fields: ReminderFields(title: "Recurring", listID: "Inbox"),
+                images: [ImageInput(fileName: "x.png", contentType: "image/png", bytes: Data([1, 2, 3]))])
+            f.fields.due = .localDateTime(CalendarDate(2026, 11, 1), hour: 9, minute: 30, second: 0)
+            f.fields.start = .date(CalendarDate(2026, 10, 31))
+            f.fields.recurrence = Recurrence(frequency: .monthly, weekdays: [RecurrenceDay(.monday, ordinal: -1)], end: .count(5))
+            f.fields.alerts = [EarlyAlert(before: 15, unit: .minutes)]
+            f.fields.location = .gettingOutOfCar
+            f.fields.contact = ContactAlert(emails: ["person@example.test"])
+            f.fields.urgent = true
+            f.fields.assigneeID = "me"
             let command = Command.create(f)
             #expect(try JSONDecoder().decode(Command.self, from: JSONEncoder().encode(command)) == command)
             #expect(Operations(backend: backend, journalURL: url).execute(command).status == .ok)
-            #expect(backend.items["created"]!.assigneeID == "M1")
-            #expect(backend.items["created"]!.due == f.due)
+            #expect(backend.items["created"]!.fields.assigneeID == "M1")
+            #expect(backend.items["created"]!.fields.due == f.fields.due)
             #expect(throws: (any Error).self) { try Validation.date(CalendarDate(2026, 2, 29)) }
             #expect(throws: Never.self) { try Validation.date(CalendarDate(2024, 2, 29)) }
-            var invalid = f; invalid.recurrence!.interval = 0
-            #expect(throws: (any Error).self) { try Validation.reminder(invalid) }
-            invalid = f; invalid.recurrence!.weekdays[0].ordinal = 0
-            #expect(throws: (any Error).self) { try Validation.reminder(invalid) }
-            invalid = f; invalid.due = .date(CalendarDate(2026, 11, 1))
-            #expect(throws: (any Error).self) { try Validation.reminder(invalid) } // urgent cannot be all-day
-            invalid = f; invalid.due = nil
-            #expect(throws: (any Error).self) { try Validation.reminder(invalid) }
+            var invalid = f; invalid.fields.recurrence!.interval = 0
+            #expect(throws: (any Error).self) { try Validation.fields(invalid.fields, images: invalid.images) }
+            invalid = f; invalid.fields.recurrence!.weekdays[0].ordinal = 0
+            #expect(throws: (any Error).self) { try Validation.fields(invalid.fields, images: invalid.images) }
+            invalid = f; invalid.fields.due = .date(CalendarDate(2026, 11, 1))
+            #expect(throws: (any Error).self) { try Validation.fields(invalid.fields, images: invalid.images) } // urgent cannot be all-day
+            invalid = f; invalid.fields.due = nil
+            #expect(throws: (any Error).self) { try Validation.fields(invalid.fields, images: invalid.images) }
         }
     }
     @Test func testUnsupportedIsNotEmptyAndReadFailuresPropagateExactly() throws {
@@ -595,7 +594,7 @@ struct OperationsTests {
             #expect(backend.deleteCalls.isEmpty)
             try FileManager.default.removeItem(at: url)
             backend.items["R1"]!.childIDs = ["C"]
-            backend.items["C"] = Reminder(id: "C", title: "Child", listID: "L1", parentID: "R1")
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             backend.beforeDelete = {
                 let entries = try DeletionJournal(url: url).read()
                 #expect(entries.map(\.id) == ["R1", "C"])
@@ -631,7 +630,7 @@ struct OperationsTests {
     @Test func testRestoreOriginalListAndChildrenAndNoJournalWithoutTarget() throws {
         try fixture { (backend: MemoryBackend, url: URL) throws in
             backend.items["R1"]!.childIDs = ["C"]
-            backend.items["C"] = Reminder(id: "C", title: "Child", listID: "L1", parentID: "R1")
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
             #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
             let result = engine.execute(.restore(id: "r1", list: nil))
@@ -640,15 +639,15 @@ struct OperationsTests {
                 Issue.record("No restore result"); return
             }
             #expect(Set(mutation.reminders.map(\.id)) == ["R1", "C"])
-            #expect(mutation.reminders.allSatisfy { $0.listID == "L1" })
+            #expect(mutation.reminders.allSatisfy { $0.fields.listID == "L1" })
             #expect(try DeletionJournal(url: url).read().isEmpty)
             #expect(engine.execute(.restore(id: "other", list: nil)).error?.code == .invalidInput)
         }
     }
     @Test func restoreCompactionPreservesConcurrentChangesAndHandlesDuplicateSavedIDs() throws {
         try fixture { backend, url in
-            let root = Reminder(id: "R1", title: "Root", listID: "L1", childIDs: ["C"])
-            let child = Reminder(id: "C", title: "Child", listID: "L1", parentID: "R1")
+            let root = Reminder(id: "R1", fields: ReminderFields(title: "Root", listID: "L1"), childIDs: ["C"])
+            let child = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             backend.items = [:]; backend.deletedItems = [root.id: root, child.id: child]
             let journal = DeletionJournal(url: url), time = Date(timeIntervalSince1970: 100)
             let savedRoot = DeletionEntry(id: "R1", title: "Root", listID: "L1", parentID: nil, time: time, state: .confirmed)
@@ -670,7 +669,7 @@ struct OperationsTests {
     @Test func testRestoreMissingChildAndVerificationReadFailureKeepJournalAndEvidence() throws {
         try fixture { backend, url in
             backend.items["R1"]!.childIDs = ["C"]
-            backend.items["C"] = Reminder(id: "C", title: "C", listID: "L1", parentID: "R1")
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "C", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
             #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
             let before = try Data(contentsOf: url)
@@ -779,7 +778,7 @@ struct OperationsTests {
             #expect(edit(patch: SectionPatch(name: "N", position: .after("Second"))).error?.code == .ambiguous)
             backend.data.sections.append(Section(id: "S4", name: "First", listID: "L1"))
             #expect(edit(patch: SectionPatch(name: "N")).error?.code == .ambiguous)
-            backend.data.lists.append(ReminderList(id: "L3", name: "Inbox"))
+            backend.data.lists.append(ReminderList(id: "L3", fields: ListFields(name: "Inbox")))
             #expect(edit(patch: SectionPatch(name: "N")).error?.code == .ambiguous)
             #expect(backend.mutationCalls == 0)
         }
@@ -789,13 +788,13 @@ struct OperationsTests {
             backend.items = [:]
             let engine = Operations(backend: backend, journalURL: url)
             let commands: [Command] = [
-                .list(.create(ListDraft(name: "New"))), .list(.update("Inbox", { var p = ListPatch(); p.name = "Renamed"; return p }())),
+                .list(.create(ListFields(name: "New"))), .list(.update("Inbox", { var p = ListPatch(); p.name = "Renamed"; return p }())),
                 .list(.clearCompleted("Inbox", confirmed: true)), .list(.delete("Work", confirmed: true)),
-                .group(.create("G")), .group(.update("Group", name: "G")), .group(.delete("Group", confirmed: true)),
+                .group(.create("G")), .group(.rename("Group", name: "G")), .group(.delete("Group", confirmed: true)),
                 .section(.create(list: "Inbox", name: "S")),
                 .section(.update(list: "Inbox", section: "First", patch: SectionPatch(name: "N", position: .after("Second")))),
                 .section(.delete(list: "Inbox", section: "First", confirmed: true)),
-                .tag(.update("work", name: "home")), .tag(.delete("work", confirmed: true)),
+                .tag(.rename("work", name: "home")), .tag(.delete("work", confirmed: true)),
                 .smartList(.create(SmartListDraft(name: "New", filters: [.flagged(true)]))),
                 .smartList(.update("Smart", { var p = SmartListPatch(); p.name = "Renamed"; return p }(), clear: [])), .smartList(.delete("Smart", confirmed: true)),
                 .template(.create(name: "Saved", list: "Inbox", includeCompleted: true)),
@@ -820,10 +819,10 @@ struct OperationsTests {
     @Test func restoringSavedChildPreflightsActualParentAndPreservesEvidenceOnRefusal() throws {
         for scenario in ["valid", "crossList", "missing", "nested"] {
             try fixture { backend, url in
-                backend.items["R1"]!.parentID = "P"
+                backend.items["R1"]!.fields.parentID = "P"
                 if scenario != "missing" {
-                    backend.items["P"] = Reminder(id: "P", title: "Parent", listID: "L1",
-                        parentID: scenario == "nested" ? "TOP" : nil)
+                    backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L1",
+                        parentID: scenario == "nested" ? "TOP" : nil))
                 }
                 let engine = Operations(backend: backend, journalURL: url)
                 #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
@@ -848,33 +847,33 @@ struct OperationsTests {
     @Test func restoredChildActualParentIsRecheckedBeforeJournalCompaction() throws {
         for scenario in ["missing", "crossList", "nested"] {
             try fixture { backend, url in
-                backend.items["R1"]!.parentID = "P"
-                backend.items["P"] = Reminder(id: "P", title: "Parent", listID: "L1")
+                backend.items["R1"]!.fields.parentID = "P"
+                backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L1"))
                 let engine = Operations(backend: backend, journalURL: url)
                 #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
                 let before = try Data(contentsOf: url)
                 backend.beforeMutation = {
                     if scenario == "missing" { backend.items.removeValue(forKey: "P") }
-                    else if scenario == "crossList" { backend.items["P"]!.listID = "L2" }
-                    else { backend.items["P"]!.parentID = "TOP" }
+                    else if scenario == "crossList" { backend.items["P"]!.fields.listID = "L2" }
+                    else { backend.items["P"]!.fields.parentID = "TOP" }
                 }
                 let result = engine.execute(.restore(id: "R1", list: nil))
                 #expect(result.status == .unknown); #expect(backend.mutationCalls == 2)
                 #expect(result.error?.underlyingCode == (scenario == "missing" ? .notFound : .invalidInput))
-                #expect(backend.items["R1"]?.parentID == "P")
+                #expect(backend.items["R1"]?.fields.parentID == "P")
                 #expect(try Data(contentsOf: url) == before)
             }
         }
     }
     @Test func canonicalSetsAndSparsePatchesPreserveUntouchedNativeState() throws {
-        var item = Reminder(id: "R", title: "T", listID: "L", tags: ["b", "a"], childIDs: ["C2", "C1"])
-        item.contact = ContactAlert(phones: ["2", "1"], emails: ["b@x", "a@x"])
-        item.alerts = [EarlyAlert(before: 1, unit: .days), EarlyAlert(before: 5, unit: .minutes)]
-        item.recurrence = Recurrence(frequency: .yearly, weekdays: [RecurrenceDay(.monday), RecurrenceDay(.friday)], monthDays: [2, 1], months: [12, 1])
+        var item = Reminder(id: "R", fields: ReminderFields(title: "T", listID: "L", tags: ["b", "a"]), childIDs: ["C2", "C1"])
+        item.fields.contact = ContactAlert(phones: ["2", "1"], emails: ["b@x", "a@x"])
+        item.fields.alerts = [EarlyAlert(before: 1, unit: .days), EarlyAlert(before: 5, unit: .minutes)]
+        item.fields.recurrence = Recurrence(frequency: .yearly, weekdays: [RecurrenceDay(.monday), RecurrenceDay(.friday)], monthDays: [2, 1], months: [12, 1])
         let version = try item.version()
-        item.childIDs.reverse(); item.tags.reverse(); item.contact!.phones.reverse()
-        item.contact!.emails.reverse(); item.alerts.reverse(); item.recurrence!.weekdays.reverse()
-        item.recurrence!.months.reverse(); item.recurrence!.monthDays.reverse()
+        item.childIDs.reverse(); item.fields.tags.reverse(); item.fields.contact!.phones.reverse()
+        item.fields.contact!.emails.reverse(); item.fields.alerts.reverse(); item.fields.recurrence!.weekdays.reverse()
+        item.fields.recurrence!.months.reverse(); item.fields.recurrence!.monthDays.reverse()
         #expect(try item.version() == version)
         try fixture { backend, url in
             let sparse = try JSONDecoder().decode(ReminderPatch.self, from: Data("{\"flagged\":{\"set\":{\"_0\":true}}}".utf8))
@@ -891,7 +890,7 @@ struct OperationsTests {
     @Test func restoreParentVerificationFailurePreservesJournal() throws {
         try fixture { backend, url in
             backend.items["R1"]!.childIDs = ["C"]
-            backend.items["C"] = Reminder(id: "C", title: "Child", listID: "L1", parentID: "R1")
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
             #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
             let original = try Data(contentsOf: url); backend.detachRestoredChild = true
@@ -931,9 +930,9 @@ struct OperationsTests {
     }
     @Test func clearCompletedUsesOnlyExactJournaledIDs() throws {
         try fixture { (backend: MemoryBackend, url: URL) throws in
-            backend.items["R1"]!.completed = true
+            backend.items["R1"]!.fields.completed = true
             backend.beforeDelete = { () throws in
-                backend.items["late"] = Reminder(id: "late", title: "Late completion", listID: "L1", completed: true)
+                backend.items["late"] = Reminder(id: "late", fields: ReminderFields(title: "Late completion", listID: "L1", completed: true))
                 #expect(try DeletionJournal(url: url).read().map(\.id) == ["R1"])
             }
             let result = Operations(backend: backend, journalURL: url).execute(.list(.clearCompleted("Inbox", confirmed: true)))
@@ -980,7 +979,7 @@ struct OperationsTests {
             let count = 300
             for index in 0..<count {
                 let id = "R\(index)"
-                backend.items[id] = Reminder(id: id, title: id, listID: "L1", completed: true)
+                backend.items[id] = Reminder(id: id, fields: ReminderFields(title: id, listID: "L1", completed: true))
             }
             try journal.transaction { entries in
                 entries = (0..<count).map { DeletionEntry(id: "r\($0)", title: "old", listID: "L1", parentID: nil, time: oldTime, state: .confirmed) }

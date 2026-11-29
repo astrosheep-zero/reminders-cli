@@ -68,14 +68,15 @@ struct DoctorAndTextTests {
         #expect(try CLIHelp.text("setup") == "Usage: reminder setup [--json]")
     }
     @Test func reminderOutputUsesFlatJSONAndShowsNonemptyDetails() throws {
-        let item = Reminder(id: "R", title: "Buy milk", listID: "L", notes: "Remember oat\nCheck dates", due: .date(CalendarDate(2030, 2, 3)),
+        let fields = ReminderFields(title: "Buy milk", listID: "L", notes: "Remember oat\nCheck dates", due: .date(CalendarDate(2030, 2, 3)),
             start: .localDateTime(CalendarDate(2030, 2, 2), hour: 9, minute: 30, second: 0),
             recurrence: Recurrence(frequency: .daily, end: .until(CalendarDate(2030, 3, 3))),
             alerts: [EarlyAlert(before: 3, unit: .hours)], location: .gettingInCar, contact: ContactAlert(phones: ["123"]),
             url: "https://example.test", priority: .high, flagged: true, urgent: true, completed: true, tags: ["food", "home"],
-            parentID: "P", sectionID: "S", assigneeID: "A", images: [ImageAttachment(id: "I", fileName: "milk.png", contentType: "image/png", byteCount: 9)],
+            parentID: "P", sectionID: "S", assigneeID: "A")
+        let item = Reminder(id: "R", fields: fields, images: [ImageAttachment(id: "I", fileName: "milk.png", contentType: "image/png", byteCount: 9)],
             childIDs: ["C"], creationDate: Date(timeIntervalSince1970: 0))
-        let output = OutputEnvelope(result: ResultDTO(.reminders([item])))
+        let output = try OutputEnvelope(result: ResultDTO(.reminders([item])))
         let text = try output.text()
         #expect(text.hasPrefix("R  [x] Buy milk  due=2030-02-03  start=2030-02-02T09:30:00  !high  [flagged]  [urgent]  #food,#home  list=L  version="))
         #expect(text.contains(try item.version()))
@@ -96,21 +97,46 @@ struct DoctorAndTextTests {
         let end = try #require(recurrence["end"] as? [String: String])
         #expect(end == ["kind": "until", "value": "2030-03-03"])
         #expect(row["version"] as? String == (try item.version()))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(OutputEnvelope.self, from: output.json())
+        #expect(decoded.result?.reminders == output.result?.reminders)
     }
-    @Test func listOutputUsesFlatCoreProperties() throws {
-        let list = ReminderList(id: "L", name: "Inbox", color: "blue", pinned: true, isDefault: true)
-        let output = OutputEnvelope(result: ResultDTO(.catalog(Catalog(lists: [list]), scope: .lists)))
+    @Test func listOutputUsesFlatJSON() throws {
+        let list = ReminderList(id: "L", fields: ListFields(name: "Inbox", color: "blue", pinned: true), isDefault: true)
+        let output = try OutputEnvelope(result: ResultDTO(.catalog(Catalog(lists: [list]), scope: .lists)))
         #expect(try output.text() == "L  Inbox  [default]  [pinned]  color=blue\n")
         let object = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
         let row = try #require(((object["result"] as? [String: Any])?["lists"] as? [[String: Any]])?.first)
         #expect(row["name"] as? String == "Inbox" && row["pinned"] as? Bool == true && row["fields"] == nil)
+        let decoded = try JSONDecoder().decode(OutputEnvelope.self, from: output.json())
+        #expect(decoded.result?.lists?.first?.list == list)
+    }
+    @Test func catalogAndMutationReuseFlatRows() throws {
+        let item = Reminder(id: "R", fields: ReminderFields(title: "Task", listID: "L"))
+        let list = ReminderList(id: "L", fields: ListFields(name: "Inbox"))
+        for result: OperationResult in [.catalog(Catalog(lists: [list])),
+                                        .mutation(MutationResult(affectedIDs: [item.id, list.id], reminders: [item], lists: [list]))] {
+            let output = try OutputEnvelope(result: ResultDTO(result))
+            let object = try #require(try JSONSerialization.jsonObject(with: output.json()) as? [String: Any])
+            let body = try #require(object["result"] as? [String: Any])
+            let projected = try #require(body[body["kind"] as? String ?? ""] as? [String: Any])
+            let row = try #require((projected["lists"] as? [[String: Any]])?.first)
+            #expect(row["name"] as? String == "Inbox" && row["fields"] == nil)
+            if case .mutation = result {
+                let reminder = try #require((projected["reminders"] as? [[String: Any]])?.first)
+                #expect(projected["count"] as? Int == 2)
+                #expect(reminder["title"] as? String == "Task" && reminder["fields"] == nil)
+                #expect(reminder["version"] as? String == (try item.version()))
+            }
+        }
     }
     @Test func savingImageReplacesFileAndOmitsBase64FromReceipt() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-output-\(UUID())")
         defer { try? FileManager.default.removeItem(at: url) }
         try Data([9]).write(to: url)
         let image = ImageInput(fileName: "example.png", contentType: "image/png", bytes: Data([1, 2, 3]))
-        var output = OutputEnvelope(result: ResultDTO(.image(image)))
+        var output = try OutputEnvelope(result: ResultDTO(.image(image)))
         #expect(String(decoding: try output.json(), as: UTF8.self).contains(#""bytes":"AQID""#))
         try saveImage(&output, to: url.path)
         #expect(try Data(contentsOf: url) == image.bytes)

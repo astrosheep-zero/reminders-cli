@@ -5,24 +5,24 @@ import ReminderRuntime
 @testable import ReminderCLI
 
 private final class FixtureBackend: ReminderBackend {
-    var items = ["A": Reminder(id: "A", title: "A", listID: "fixture-list")]
+    var items = ["A": Reminder(id: "A", fields: ReminderFields(title: "A", listID: "fixture-list"))]
     var calls: [String] = []
     var saves: [String] = []
     var failSave: String?
     var removed: [String: Reminder] = [:]
     func checkSupport(for command: Command) throws {}
     func catalog(_ scopes: Set<CatalogScope>, listID: String?) throws -> Catalog {
-        Catalog(lists: [ReminderList(id: "fixture-list", name: "Inbox", isDefault: true)])
+        Catalog(lists: [ReminderList(id: "fixture-list", fields: ListFields(name: "Inbox"), isDefault: true)])
     }
     func reminder(id: String) throws -> Reminder? { calls.append(id); return items[id] }
-    func reminders(matchingTitle: String) throws -> [Reminder] { items.values.filter { $0.title == matchingTitle } }
+    func reminders(matchingTitle: String) throws -> [Reminder] { items.values.filter { $0.fields.title == matchingTitle } }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
-        let id = draft.title
-        items[id] = Reminder(id: id, title: draft.title, listID: draft.listID)
+        let id = draft.fields.title
+        items[id] = Reminder(id: id, fields: draft.fields)
         return try saved(id)
     }
     func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
-        items[id] = try patch.applying(to: items[id]!)
+        items[id]!.fields = try patch.applying(to: items[id]!.fields)
         return try saved(id)
     }
     private func saved(_ id: String) throws -> MutationResult {
@@ -66,7 +66,7 @@ struct CompositionTests {
         #expect(output.result?.mutation?.count == 2)
         let show = try request(["show", "C", "B"])
         let shown = try transport(worker.execute(show) { Issue.record("show must not mark") }, show, marked: false)
-        #expect(shown.result?.reminders?.map(\.id) == ["C", "B"])
+        #expect(shown.result?.reminders?.map(\.reminder.id) == ["C", "B"])
         let version = try #require(try backend.items["C"]?.version())
         #expect(String(decoding: try shown.json(), as: UTF8.self).contains("\"version\":\"\(version)\""))
     }
@@ -96,7 +96,7 @@ struct CompositionTests {
         #expect(body.kind == .batch && body.completedCount == 2 && body.totalCount == 4)
         #expect(body.items?.map(\.status) == [.ok, .ok, .unknown])
         #expect(body.items?.map(\.mutated) == [true, false, true])
-        #expect(body.items?[1].result?.reminders?.first?.completed == true)
+        #expect(body.items?[1].result?.reminders?.first?.reminder.fields.completed == true)
         #expect(body.items?[2].error?.underlyingCode == .backend)
     }
     @Test func markerErrorCannotBecomeDefiniteFailure() throws {

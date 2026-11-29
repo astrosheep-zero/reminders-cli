@@ -69,7 +69,7 @@ enum CLIParser {
                 let patch = try a.reminderPatch(attachments: attachments, targets: ids.count, edit: false)
                 result = try ids.map { title in
                     let draft = try patch.draft(title: title)
-                    try Validation.reminder(draft, listRequired: false)
+                    try Validation.fields(draft.fields, images: draft.images, listRequired: false)
                     return .create(draft)
                 }
             } else if name == "show" { result = ids.map(Command.show) }

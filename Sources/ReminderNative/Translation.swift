@@ -112,22 +112,22 @@ enum Translation {
             return EarlyAlert(before: -pair[1], unit: units[pair[0]])
         }
         let images: [[String: Any]] = try value(raw, "images")
-        return try Reminder(id: value(raw, "id"), title: value(raw, "title"), listID: value(raw, "listID"), notes: raw["notesAsString"] as? String,
+        let fields = try ReminderFields(title: value(raw, "title"), listID: value(raw, "listID"), notes: raw["notesAsString"] as? String,
             due: (raw["dueDateComponents"] as? DateComponents).map(date), start: (raw["startDateComponents"] as? DateComponents).map(date),
             recurrence: (raw["repeat"] as? [String: Any]).map(recurrence), alerts: alerts,
             location: (raw["location"] as? [String: Any]).map(location),
             contact: (raw["contact"] as? [String: Any]).map { try ContactAlert(phones: value($0, "phones"), emails: value($0, "emails")) }, url: urls.first,
             priority: priority, flagged: value(raw, "flagged"), urgent: value(raw, "urgent"), completed: value(raw, "completed"),
             tags: value(raw, "tags"), parentID: raw["parentID"] as? String, sectionID: raw["sectionID"] as? String,
-            position: position(raw["position"] as? [String: Any]), assigneeID: raw["assigneeID"] as? String,
-            images: images.map { image in
+            position: position(raw["position"] as? [String: Any]), assigneeID: raw["assigneeID"] as? String)
+        return try Reminder(id: value(raw, "id"), fields: fields, images: images.map { image in
                 try ImageAttachment(id: value(image, "id"), fileName: value(image, "fileName"), contentType: value(image, "type"), byteCount: value(image, "size"))
             }, childIDs: value(raw, "childIDs"), creationDate: raw["creationDate"] as? Date,
             lastModifiedDate: raw["lastModifiedDate"] as? Date, completionDate: raw["completionDate"] as? Date)
     }
-    static func creationFields(_ draft: ReminderDraft) throws -> [String: Any] { try patch(ReminderPatch(), draft: draft) }
-    /// One field map for creation and sparse patches; nil draft values stay absent.
-    static func patch(_ patch: ReminderPatch, draft: ReminderDraft? = nil) throws -> [String: Any] {
+    static func creationFields(_ fields: ReminderFields) throws -> [String: Any] { try patch(ReminderPatch(), initial: fields) }
+    /// One field map for creation and sparse patches; nil initial values stay absent.
+    static func patch(_ patch: ReminderPatch, initial: ReminderFields? = nil) throws -> [String: Any] {
         var result: [String: Any] = [:]
         func apply<T>(_ key: String, _ change: Change<T>, _ initial: T?, clear: Any = NSNull(), encode: (T) throws -> Any = { $0 }) rethrows {
             switch change {
@@ -138,34 +138,34 @@ enum Translation {
         }
         guard patch.title != .clear, patch.listID != .clear else { throw Failure(.invalidInput, "Title and list cannot be cleared") }
         guard patch.position != .clear else { throw Failure(.unsupported, "Native manual ordering has no clear-position operation") }
-        for (key, change, initial) in [("title", patch.title, draft?.title), ("listID", patch.listID, draft?.listID),
-                                       ("notes", patch.notes, draft?.notes), ("url", patch.url, draft?.url),
-                                       ("parentID", patch.parentID, draft?.parentID), ("sectionID", patch.sectionID, draft?.sectionID),
-                                       ("assigneeID", patch.assigneeID, draft?.assigneeID)] {
-            try apply(key, change, initial)
+        for (key, change, value) in [("title", patch.title, initial?.title), ("listID", patch.listID, initial?.listID),
+                                     ("notes", patch.notes, initial?.notes), ("url", patch.url, initial?.url),
+                                     ("parentID", patch.parentID, initial?.parentID), ("sectionID", patch.sectionID, initial?.sectionID),
+                                     ("assigneeID", patch.assigneeID, initial?.assigneeID)] {
+            try apply(key, change, value)
         }
-        apply("due", patch.due, draft?.due, encode: components)
-        apply("start", patch.start, draft?.start, encode: components)
-        try apply("repeat", patch.recurrence, draft?.recurrence, encode: recurrence)
-        try apply("early", patch.alerts, draft?.alerts, clear: [[Int]]()) { alerts in
+        apply("due", patch.due, initial?.due, encode: components)
+        apply("start", patch.start, initial?.start, encode: components)
+        try apply("repeat", patch.recurrence, initial?.recurrence, encode: recurrence)
+        try apply("early", patch.alerts, initial?.alerts, clear: [[Int]]()) { alerts in
             try alerts.map { alert in
                 guard let unit = units.firstIndex(of: alert.unit), alert.before >= 0 else { throw Failure(.invalidInput, "Invalid early reminder") }
                 return [unit, -alert.before]
             }
         }
-        apply("location", patch.location, draft?.location, encode: location)
-        apply("contact", patch.contact, draft?.contact) { ["phones": $0.phones, "emails": $0.emails] }
-        apply("priority", patch.priority, draft?.priority, clear: 0) { priorities[$0]! }
-        for (key, change, initial) in [("flagged", patch.flagged, draft?.flagged), ("urgent", patch.urgent, draft?.urgent),
-                                       ("completed", patch.completed, draft?.completed)] {
-            try apply(key, change, initial, clear: false)
+        apply("location", patch.location, initial?.location, encode: location)
+        apply("contact", patch.contact, initial?.contact) { ["phones": $0.phones, "emails": $0.emails] }
+        apply("priority", patch.priority, initial?.priority, clear: 0) { priorities[$0]! }
+        for (key, change, value) in [("flagged", patch.flagged, initial?.flagged), ("urgent", patch.urgent, initial?.urgent),
+                                     ("completed", patch.completed, initial?.completed)] {
+            try apply(key, change, value, clear: false)
         }
-        try apply("tags", patch.tags, draft?.tags, clear: [String]())
-        apply("position", patch.position, draft?.position, encode: position)
+        try apply("tags", patch.tags, initial?.tags, clear: [String]())
+        apply("position", patch.position, initial?.position, encode: position)
         if !patch.removeImageIDs.isEmpty { result["removeImages"] = patch.removeImageIDs }
         return result
     }
-    static func listFields(_ fields: ListDraft) throws -> [String: Any] {
+    static func listFields(_ fields: ListFields) throws -> [String: Any] {
         var result: [String: Any] = ["name": fields.name, "pinned": fields.pinned, "groceries": fields.kind == .groceries,
             "sorting": sorts[fields.sort]!, "groupID": fields.groupID as Any? ?? NSNull(), "icon": fields.icon as Any? ?? NSNull()]
         result["color"] = try color(fields.color) as Any? ?? NSNull()
@@ -194,10 +194,11 @@ enum Translation {
         }
         let members: [[String: Any]] = try value(raw, "members")
         let id: String = try value(raw, "id")
-        return try ReminderList(id: id, name: value(raw, "name"), color: color(raw["color"] as? [String: Any]),
+        let fields = try ListFields(name: value(raw, "name"), color: color(raw["color"] as? [String: Any]),
             icon: raw["icon"] as? String, groupID: raw["groupID"] as? String, pinned: value(raw, "pinned"),
             kind: (value(raw, "groceries") as Bool) ? .groceries : .standard, sort: sort,
-            position: position(raw["position"] as? [String: Any]), isDefault: id.caseInsensitiveCompare(defaultID) == .orderedSame,
+            position: position(raw["position"] as? [String: Any]))
+        return try ReminderList(id: id, fields: fields, isDefault: id.caseInsensitiveCompare(defaultID) == .orderedSame,
             members: members.filter { ($0["status"] as? Int) == 1 }.map { try Member(id: value($0, "id"), name: value($0, "name"), isCurrentUser: value($0, "me")) })
     }
 }
