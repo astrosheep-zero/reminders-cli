@@ -1,72 +1,47 @@
-# reminder — native Reminders CLI and MCP server
+# reminder
 
-`reminder` is a Swift command-line tool and local MCP server for Apple Reminders, built for agents first. It uses private ReminderKit APIs, so a successful build is not proof that every feature works on your macOS version or account. Requires Apple silicon and macOS 26 or later.
+English | [简体中文](README.zh-CN.md)
 
-- [Installation and MCP client setup](docs/install.md)
-- [Architecture](ARCHITECTURE.md)
-- [Shared facade and MCP API](docs/facade-api.md)
-- [Capabilities and known limitations](docs/coverage.md)
-
-## Acknowledgments and license
-
-Thanks to [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) and [viticci/remctl](https://github.com/viticci/remctl) for architectural and private-API research references. Their repositories were inspected read-only as evidence; their implementations are not vendored or copied here. MCP uses the [official Swift SDK](https://github.com/modelcontextprotocol/swift-sdk).
-
-This project's original code is available under the [MIT license](LICENSE). Dependencies retain their own licenses.
-
-## Install
-
-Homebrew installs a prebuilt arm64 `Reminder.app` and its `reminder` exec wrapper:
+A small Swift CLI and local MCP server that lets AI create, search, and organize your Apple Reminders on macOS.
 
 ```sh
 brew install astrosheep-zero/tap/reminder
-reminder --version
 reminder setup
 ```
 
-No Swift toolchain, Xcode, or Command Line Tools are needed for the Homebrew build. The binary is ad-hoc signed and not notarized; macOS may require approval under System Settings > Privacy & Security, and upgrades may require running `reminder setup` again. See [installation](docs/install.md) for the app layout, source builds, archive packaging, and MCP configuration.
+Requires Apple silicon and macOS 26+. Installs a prebuilt `arm64` bundle — no Xcode, Swift toolchain, or Command Line Tools needed.
 
-## Agent discovery
+## What You Can Ask Your AI to Do
 
-`reminder --version` prints the version. `--json` returns the version and build ID without starting a worker:
+Once connected, you talk to your agent in plain language — no manual command typing required:
 
-```sh
-reminder --version --json
+- **Turn rough notes into structured lists**: *"Split these meeting notes into tasks in my 'Product' list — put urgent items under the 'This Week' section and blocked ones under 'Waiting', add subtasks, tag `#followup`, and set due Monday 9:00 AM with a 30-minute early alert."*
+- **Clean up a cluttered inbox safely**: *"Audit my default Reminders inbox: group related errands into subtasks, tag `#errands` or `#reading`, and clear out stale items — list anything you delete so I can restore what I still want."*
+- **Create smart views and reusable templates**: *"Create a smart list called 'Quick Wins' matching `#work` or high priority due in the next 3 days, and save my 'Trip Packing' list as a template."*
+
+## Why Not AppleScript, Shortcuts, or EventKit?
+
+- **Modern Reminders support**: Apple never updated public `EventKit` or `AppleScript` for post-2019 Reminders features. Tools built on public APIs cannot read or edit `#tags`, subtasks, list sections, list groups, smart lists, templates, early alerts, urgent flags, grocery lists, or vehicle/location triggers. `reminder` uses native `ReminderKit` directly — without scraping private SQLite tables behind `remindd`'s back.
+- **Built so LLMs won't wreck your tasks or hang in the background**:
+  - **Zero unexpected permission prompts**: Only `reminder setup` can trigger the macOS Reminders prompt. Every normal CLI or MCP call runs in a one-shot disclaimed worker process (`responsibility_spawnattrs_setdisclaim`) and exits immediately (`exit 3`) if unauthorized, never hanging a headless agent.
+  - **Undoable deletes (`deleted` / `restore`)**: Before any reminder is deleted, its state is locked and written to `~/Library/Application Support/RemindersCLI/deleted.json`. If an agent deletes the wrong item, `reminder restore` brings it back. There is no permanent purge command, and system-wide *Recently Deleted* is never touched.
+  - **No silent overwrites or blind duplicate retries**: Edits require optimistic `version` tokens. If a worker times out or crashes after starting a write, it returns `outcomeUnknown` (`exit 5`) telling the agent to inspect current state instead of blindly retrying. Smart lists containing unrecognized system filters stay read-only rather than getting overwritten.
+
+## Connect Your AI
+
+### Option 1: Coding & Terminal Agents (Claude Code, Codex, Cursor, Pi, etc.)
+
+No MCP server needed — instead of loading 35 tool schemas into every conversation turn, drop these lines into your `CLAUDE.md`, `AGENTS.md`, or skill file so the agent discovers schemas on demand:
+
+```markdown
+Use `/opt/homebrew/bin/reminder` with `--json` to read, create, and organize Apple Reminders.
+Run `reminder --help` to list commands, and `reminder <cmd> --help --json` to inspect a command's exact `inputSchema` before calling unfamiliar commands.
+Never blindly retry a write that exits `5` (`outcomeUnknown`); inspect current state first.
 ```
 
-```json
-{"status":"ok","result":{"kind":"version","version":"0.3.0","buildID":"…"},"warnings":[]}
-```
+### Option 2: MCP Clients (Claude Desktop, etc.)
 
-Help has two tiers:
-
-```sh
-reminder --help                 # concise command list and global options
-reminder add --help             # exact options and JSON input schema for one command
-reminder sections edit --help --json
-```
-
-A subcommand help envelope exposes the exact `inputSchema` from the same registry used to validate and dispatch the call, so agents can discover arguments without reading repository docs:
-
-```json
-{"status":"ok","result":{"kind":"help","command":"add","help":"reminder add title\n…","inputSchema":{"type":"object","properties":{…},"required":["title"]}},"warnings":[]}
-```
-
-`reminder help <cmd>` is equivalent to `reminder <cmd> --help`. Unknown commands and unknown help topics refuse.
-
-## Permissions
-
-```sh
-reminder doctor --json   # bundle, signature and permission status; read-only
-reminder setup           # explicit permission request; may show the OS Reminders prompt
-```
-
-Only full Reminders access is requested. No Full Disk Access, Automation, Accessibility, Contacts or Location permission is used for normal operation. Coordinates, phone numbers and email addresses are explicit command inputs, never fetched from system stores.
-
-Normal commands never prompt: if access is missing they refuse with exit 3. `setup` is the only prompting command. `doctor` inspects bundle metadata and the static signature without requesting permission; only when full access is already granted does it perform one direct all-zero UUID sentinel read. A successful doctor envelope means a diagnostic report was produced, not that every check passed. Its `readProbe` reports passed/failed/skipped. `setup` uses a 120-second worker deadline; other commands use 30 seconds. Unattended verification never runs `setup` or `doctor` against a live store.
-
-## MCP
-
-`reminder mcp` is a stdio MCP server with the same 35 tools, schemas, validation, worker isolation and output envelopes as the CLI. There is no setup tool and no permission prompt at startup; run `reminder setup` explicitly first.
+The same binary runs a `stdio` MCP server (built on the official `modelcontextprotocol/swift-sdk`) exposing all 35 typed tools:
 
 ```json
 {
@@ -79,103 +54,47 @@ Normal commands never prompt: if access is missing they refuse with exit 3. `set
 }
 ```
 
-For a source build, use the absolute path to `dist/reminder`. Keep stdout reserved for protocol messages; diagnostics go to stderr. See the [complete facade and MCP contract](docs/facade-api.md).
+Run `reminder setup` in your terminal once beforehand — `reminder mcp` never prompts for permissions on startup.
 
-## Commands
+## What's Supported
 
-Every command accepts `--json`. Options take a separate argument, never `--flag=value`; JSON booleans are real `true`/`false`. Unknown options, unknown JSON fields, missing positional values, missing version or confirmation, and invalid enum values refuse. Put `--` before dash-prefixed positional text. JSON is inline and shell-quoted; there is no arbitrary selector or native RPC escape hatch.
+All 35 operations share one schema and validation layer across CLI and MCP:
 
-```sh
-reminder find --text 'rent' --list 'Home' --limit 20 --json
-reminder show REMINDER_UUID --json
-reminder add 'Buy milk' --fields-json '{"priority":"high","tags":["shopping"],"flagged":true}'
-reminder edit REMINDER_UUID --version VERSION --set-json '{"notes":"oat milk","flagged":false}' --clear due,location
-reminder done REMINDER_UUID --version VERSION
-reminder delete REMINDER_UUID --version VERSION
-reminder deleted --json
-reminder restore REMINDER_UUID
-reminder image REMINDER_UUID IMAGE_UUID --json
-```
+- **Reminders & fields**: Native search and pagination (by text, list, status, `#tags`, or smart list); create, sparse edit, complete/uncomplete, soft delete, restore; notes, URLs, priority, flagged, urgent, timezone-safe civil dates/times, early alerts, recurrence, subtasks, section placement and ordering, location/vehicle triggers, contact triggers, shared-list assignees, and image attachments.
+- **Containers & tags**: Lists (create, rename, color/icon, pin, grocery mode, sort, reorder, clear completed, delete), folder groups, list sections (single-save rename and reorder), and global tags (counts, rename/merge, remove).
+- **Smart lists & templates**: Read matched reminders from smart lists, create and sparsely edit native smart-list filter rules, save lists as templates, and instantiate new lists from templates.
+- **Diagnostics**: `reminder doctor --json` checks bundle identity, signature, authorization, and store read health without prompting.
+
+## Agent Wire Protocol (Why CLI Uses Strict JSON)
+
+`reminder` is designed for agents to call deterministically, not as human-typed shorthand like `--due "next friday"`. CLI and MCP share identical typed JSON shapes (civil calendar dates never drift across time zones, and edits separate `set` from `clear`), and agents can query any subcommand's exact JSON Schema locally without external docs:
 
 ```sh
-reminder lists --json
-reminder lists add 'Work' --fields-json '{"color":"blue","icon":"briefcase","pinned":true}'
-reminder lists edit LIST_UUID --set-json '{"name":"New work"}' --clear color,icon
-reminder lists clear-completed LIST_UUID --yes
-reminder lists delete LIST_UUID --yes
-reminder groups add 'Projects'
-reminder groups delete GROUP_UUID --yes
-reminder sections --list LIST_UUID
-reminder sections add 'Next' --list LIST_UUID
-reminder sections edit SECTION_UUID --list LIST_UUID --set-json '{"name":"Later","position":{"kind":"after","value":"OTHER_SECTION_UUID"}}'
-reminder tags
-reminder tags edit old --set-json '{"name":"new"}'
-reminder smart-lists add 'Flagged' --fields-json '{"filters":[{"kind":"flagged","value":true}]}'
-reminder smart-lists edit SMART_UUID --set-json '{"match":"any"}'
-reminder templates
-reminder templates use TEMPLATE_UUID --name 'This week'
+reminder --version --json
+reminder --help
+reminder add --help --json
+reminder sections edit --help --json
+reminder doctor --json
 ```
 
-Reminder create takes a positional title and optional `--list`; `--fields-json` excludes both. If the list is omitted, Core inherits the parent's list or selects the unique default. Edits are sparse: omitted fields stay unchanged, `--set-json` explicitly sets values (including empty strings, empty arrays and `false`), and `--clear field,field` explicitly clears. Null is not a clearing instruction. Clearing title or list is invalid. List edits are sparse merges; clear appearance or grouping only with `--clear color,icon,group`.
+Exit codes are deterministic: `0` ok, `1` invalidInput, `2` notFound / ambiguous / conflict, `3` permission / sandbox, `4` unsupported, `5` outcomeUnknown, `6` backend / io / internal. Full schemas, CLI option rules, and MCP tool names live in [docs/facade-api.md](docs/facade-api.md).
 
-IDs match case-insensitively; container and member names match exactly. Reminder title references use the native title-equals predicate, and tag names use native label matching. Ambiguous reminder or container names refuse. Version tokens come from the most recent `show`/`find` or mutation result. The check is optimistic read/check/save, not atomic cross-device compare-and-swap.
+## Notes & Limitations
 
-## Output, exit codes and uncertainty
+- **macOS 26+ & private framework**: Uses private `ReminderKit` APIs on Apple silicon. Capabilities that change across macOS releases or account types fail explicitly with `unsupported` rather than returning fake empty results.
+- **Ad-hoc signature**: Prebuilt Homebrew builds are ad-hoc signed (not notarized). Upgrading may require running `reminder setup` again. Installing via Homebrew does not set browser quarantine; manually downloading the `.tar.gz` in a browser may require approval in *System Settings > Privacy & Security*.
+- **Exporting attachment bytes (`reminder image`)**: Normal reads and adding/removing images only need Reminders access. Reading raw attachment bytes via `reminder image` requires granting Full Disk Access to `/opt/homebrew/opt/reminder/libexec/Reminder.app` (when missing, the error output includes the direct System Settings command).
+- **Local save vs. iCloud**: A successful write confirms local acceptance on this Mac, not cross-device iCloud sync completion.
 
-`--json` writes one envelope to stdout, including parser failures and help. Diagnostics use stderr. Optional result and error members are omitted when absent; `warnings` is always an array:
+## Documentation
 
-```json
-{"status":"ok","result":{"kind":"reminders","reminders":[]},"warnings":[]}
-{"status":"failed","error":{"code":"conflict","message":"…","affectedIDs":[]},"warnings":[]}
-{"status":"unknown","error":{"code":"outcomeUnknown","message":"…","affectedIDs":[]},"warnings":["Do not blindly retry writes."]}
-```
+- [Installation, source builds, and MCP setup](docs/install.md)
+- [Shared facade, JSON schemas, and MCP API](docs/facade-api.md)
+- [Supported capabilities and intentional refusals](docs/coverage.md)
+- [Architecture and worker isolation](ARCHITECTURE.md)
 
-Exit codes:
+## Acknowledgments & License
 
-- `0` success
-- `1` `invalidInput`
-- `2` `notFound`, `ambiguous`, `conflict`
-- `3` `permission`, `sandbox`
-- `4` `unsupported`
-- `5` `outcomeUnknown`
-- `6` `backend`, `io`, `internal`
+Thanks to [xiaofeng-han/apple-mcp](https://github.com/xiaofeng-han/apple-mcp) and [viticci/remctl](https://github.com/viticci/remctl) for architectural and private-API research references (inspected read-only as evidence; no code is vendored or copied). MCP support uses the [official Swift SDK](https://github.com/modelcontextprotocol/swift-sdk).
 
-A worker timeout or crash after `mutationStarted`, a missing or malformed final answer, or an unconfirmed multi-step write produces exit 5: the operation may have happened. Inspect returned IDs and current state first. There are no automatic retries. Parent deletion explicitly includes known children in one save. Human mode prints concise rows or diagnostic lines; use `--json` for every field.
-
-Deletion history lives in `~/Library/Application Support/RemindersCLI/deleted.json` with restrictive permissions, a cross-process lock and atomic replacement. Intent is persisted before native deletion. `deleted` means only records this tool deleted, never all-system Recently Deleted. Restore needs the saved destination or an explicit `--list`. The journal does not guarantee indefinite recovery or container reconstruction, and there is no permanent purge.
-
-## Typed JSON
-
-Public enum values are objects with a `kind` discriminator and named payload fields; an unlabeled payload is named `value`, never Swift's `_0`. CLI and MCP share these shapes. Dates preserve civil components instead of converting through time zones:
-
-```json
-{"due":{"kind":"date","value":{"year":2030,"month":2,"day":3}}}
-{"due":{"kind":"localDateTime","value":{"year":2030,"month":2,"day":3},"hour":9,"minute":30,"second":0}}
-```
-
-Repeat requires a due date. Frequencies are `hourly/daily/weekly/monthly/yearly`; weekday numbers run Sunday=1 through Saturday=7. Omit the end for indefinite repetition, or use `{"kind":"count","value":5}` or `{"kind":"until","value":{"year":2031,"month":1,"day":1}}`. See the [facade API](docs/facade-api.md) for every operation argument, filter shape and result kind.
-
-## Images and current limitations
-
-Ordinary reminder reads, image add and image remove use native attachment metadata only. Only the explicit `reminder image` command reads attachment bytes.
-
-Because the isolated worker disclaims the caller's TCC responsibility, the read is attributed to the packaged `Reminder.app`. Without Full Disk Access for that app, macOS returns `NSCocoaErrorDomain/257`; `reminder image` reports `permission` (exit 3) with instructions to grant Full Disk Access to `Reminder.app` in System Settings > Privacy & Security > Full Disk Access, or:
-
-```sh
-open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-```
-
-An attachment that is missing or not downloaded from iCloud reports `notFound` (exit 2) and should be downloaded in Reminders before retrying; Full Disk Access does not fix that case. Removing the caller's Full Disk Access does not affect ordinary reminder operations.
-
-Other limits:
-
-- Cross-device iCloud delivery is not verified. A successful save means local acceptance only.
-- Private API support depends on the macOS version and account capabilities. Unsupported shapes fail `unsupported` explicitly rather than returning fabricated empty success.
-- Search supports native text, list, status, tag and smart-list criteria; unverified date-range encodings are not exposed.
-- A smart list containing unknown native filters is read-only and refuses every edit.
-
-The [capabilities reference](docs/coverage.md) lists supported feature families and intentional refusals.
-
-## Architecture
-
-CLI and MCP are peer frontends over one shared Swift facade. The facade registry owns operation names, schemas, validation and typed dispatch. A one-shot disclaimed worker isolates native store access; Core owns typed operations, version checks and the deletion journal; Native is the only layer that touches ReminderKit. See [ARCHITECTURE.md](ARCHITECTURE.md).
+MIT License — see [LICENSE](LICENSE). Third-party dependencies retain their own licenses.

@@ -52,6 +52,8 @@ There are **35 tools**, with typed object schemas, required properties, closed n
 
 CLI names use spaces and hyphens (`smart-lists edit`); MCP names replace both with underscores (`smart_lists_edit`). CLI retains all command families and image-file adaptation. `--help` derives documentation from the shared registry.
 
+CLI options always take a separate argument (never `--flag=value`), boolean filter flags take literal `true` or `false` (`--include-completed` is a switch), and `--` separates dash-prefixed positional text. `--json` writes one envelope to stdout (including parser errors and help) while diagnostics go to stderr. CLI exit codes are `0` (`ok`), `1` (`invalidInput`), `2` (`notFound`, `ambiguous`, `conflict`), `3` (`permission`, `sandbox`), `4` (`unsupported`), `5` (`outcomeUnknown`), and `6` (`backend`, `io`, `internal`).
+
 ## Stable JSON values
 
 Public enums are objects with `kind`. An unlabeled associated value is named `value`, never `_0`. Objects with named fields keep those field names. Empty cases need only `kind`. Null is not a clearing instruction.
