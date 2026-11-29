@@ -27,6 +27,16 @@ final class FrontendInterrupts {
     }
 }
 
+/// Local answers need no worker and never spawn one.
+func localEnvelope(_ request: CLIRequest) throws -> OutputEnvelope? {
+    switch request {
+    case .help(let topic): return try CLIParser.helpEnvelope(topic)
+    case .version: return OutputEnvelope(status: .ok, result: .object(["kind": .string("version"),
+        "version": .string(BuildIdentity.version), "buildID": .string(BuildIdentity.current)]))
+    default: return nil
+    }
+}
+
 /// The client/buildID parameters are deterministic test seams; the shipped entry uses the same executable.
 func frontend(_ arguments: [String], client: RuntimeClient = RuntimeClient(), buildID: String = BuildIdentity.current) -> Int32 {
     let prefix = arguments.prefix(while: { $0 != "--" })
@@ -34,18 +44,15 @@ func frontend(_ arguments: [String], client: RuntimeClient = RuntimeClient(), bu
     let output: OutputEnvelope
     do {
         let invocation = try CLIParser.parse(arguments)
-        let request: WorkerRequest?
-        switch invocation.request {
-        case .help: request = nil
-        case .mcp: throw invalid("Run reminder mcp without other arguments")
-        case .worker(let value): request = value
-        }
-        if let request {
+        if let local = try localEnvelope(invocation.request) {
+            output = local
+        } else {
+            guard case .worker(let request) = invocation.request else { throw invalid("Run reminder mcp without other arguments") }
             let interrupts = FrontendInterrupts()
             output = withExtendedLifetime(interrupts) {
                 RemindersFacade(client: client, buildID: buildID).execute(request, cancellation: interrupts.cancellation)
             }
-        } else { output = OutputEnvelope(status: .ok, result: .object(["kind": .string("help"), "help": .string(CLIParser.help)])) }
+        }
     } catch {
         output = .failure(error as? Failure ?? Failure(.io, String(describing: error)))
     }

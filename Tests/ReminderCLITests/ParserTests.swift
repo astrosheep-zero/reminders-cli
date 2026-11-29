@@ -100,6 +100,19 @@ struct ParserTests {
         #expect(try CLIParser.parse(["--json", "doctor"]) == Invocation(request: .worker(.doctor), json: true))
         #expect(try CLIParser.parse(["setup"]).request == .worker(.setup))
     }
+    @Test func versionAndTieredHelpRequests() throws {
+        #expect(try CLIParser.parse(["--version"]) == Invocation(request: .version, json: false))
+        #expect(try CLIParser.parse(["version", "--json"]) == Invocation(request: .version, json: true))
+        #expect(try CLIParser.parse(["add", "--help"]) == Invocation(request: .help("add"), json: false))
+        #expect(try CLIParser.parse(["sections", "edit", "--help", "--json"]) == Invocation(request: .help("sections edit"), json: true))
+        #expect(try CLIParser.parse(["help", "lists", "edit"]).request == .help("lists edit"))
+        #expect(try CLIParser.parse(["--help"]).request == .help(nil))
+        #expect(try CLIParser.parse([]).request == .help(nil))
+        for args in [["version", "extra"], ["unknown", "--help"], ["help", "unknown"], ["--version", "version"],
+                     ["tags", "add", "--help"], ["--bogus", "--help"], ["help", "sections", "edit", "extra"], ["--", "--help"]] {
+            #expect(throws: Failure.self) { try CLIParser.parse(args) }
+        }
+    }
     @Test func invalidInputsDoNotReadImageOrReachWorker() {
         let samples: [[String]] = [
             ["edit", "id"], ["done", "id"], ["delete", "id"],

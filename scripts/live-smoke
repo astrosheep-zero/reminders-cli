@@ -16,7 +16,7 @@ import uuid
 
 executable = str(Path(sys.argv[1]).resolve(strict=True))
 run_id = str(uuid.uuid4())
-name = 'RemindersCLI-POC-' + run_id
+name = 'ReminderCLI-Smoke-' + run_id
 receipts = Path('dist') / ('live-smoke-' + run_id)
 receipts.mkdir(mode=0o700, parents=True)
 print('Receipts:', receipts.resolve(), flush=True)
@@ -59,15 +59,15 @@ try:
         raise RuntimeError('Missing run-owned list receipt; no name-based cleanup allowed')
     list_id = only_uuid(lists[0]['id'])
     (receipts / 'owned-list-id').write_text(list_id + '\n')
-    created = run('add', 'POC fixture ' + run_id, '--list', list_id)['mutation']
+    created = run('add', 'Smoke fixture ' + run_id, '--list', list_id)['mutation']
     items = created.get('reminders', [])
     if len(items) != 1 or items[0]['fields']['listID'].lower() != list_id.lower():
         raise RuntimeError('Unexpected created reminder; stop without cleanup')
     item_id = only_uuid(items[0]['id'])
     item = reminder(run('show', item_id), item_id)
-    run('edit', item_id, '--version', item['version'], '--set-json', '{"notes":"isolated POC fixture"}')
+    run('edit', item_id, '--version', item['version'], '--set-json', '{"notes":"isolated smoke fixture"}')
     item = reminder(run('show', item_id), item_id)
-    if item['fields'].get('notes') != 'isolated POC fixture':
+    if item['fields'].get('notes') != 'isolated smoke fixture':
         raise RuntimeError('Edit readback mismatch')
     run('done', item_id, '--version', item['version'])
     item = reminder(run('show', item_id), item_id)

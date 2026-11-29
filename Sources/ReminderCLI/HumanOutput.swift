@@ -48,6 +48,7 @@ enum HumanOutput {
             let image = root["image"]?.object ?? [:]
             return "Image: \(image["fileName"]?.string ?? "?") (\(image["contentType"]?.string ?? "?")); use --json for base64 bytes.\n"
         case "help": return (root["help"]?.string ?? "") + "\n"
+        case "version": return (root["version"]?.string ?? "") + "\n"
         default: return "ok (\(kind)); use --json for complete fields.\n"
         }
     }

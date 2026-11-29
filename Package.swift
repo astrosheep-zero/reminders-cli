@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "RemindersPOC",
+    name: "ReminderCLI",
     platforms: [.macOS(.v26)],
     products: [.executable(name: "reminder", targets: ["ReminderCLI"])],
     dependencies: [

@@ -4,7 +4,7 @@ import ReminderCore
 import ReminderFacade
 
 enum CLIRequest: Equatable {
-    case help, mcp
+    case version, help(String?), mcp
     case worker(WorkerRequest)
 }
 struct Invocation: Equatable {
@@ -13,25 +13,33 @@ struct Invocation: Equatable {
 }
 
 enum CLIParser {
-    static var help: String {
-        """
+    static let help = """
         reminder — macOS Reminders
         Usage: reminder COMMAND [ARGS] [OPTIONS] [--json]
         IDs or exact names; ambiguous names refuse. Use -- before dash-prefixed positional values.
-        \(FacadeOperations.definitions.map { "  \($0.name) \($0.positional.joined(separator: " "))\n    \($0.summary)\n    Options: \($0.options.keys.sorted().map { "--" + $0 }.joined(separator: " "))" }.joined(separator: "\n"))
+        Commands: \(FacadeOperations.definitions.map(\.name).sorted().joined(separator: ", "))
           setup — explicitly request full Reminders access (only prompting command)
           mcp — official MCP stdio server; no setup tool or automatic permission prompt
-        Global: --json, --help. Typed JSON: docs/facade-api.md; tagged enums use kind/value, not Swift _0.
+        Global: --json, --help, --version. JSON tagged enums use kind/value, never Swift _0.
+        Use 'reminder COMMAND --help [--json]' to inspect exact CLI options and JSON inputSchema.
         Exit: 0 ok; 1 input; 2 missing/ambiguous/conflict; 3 permission/sandbox;
               4 unsupported; 5 outcome unknown (DO NOT blindly retry); 6 backend/io/internal.
         """
-    }
+    static let summaries = ["setup": "Explicitly request full Reminders access (only prompting command).",
+                            "mcp": "Official MCP stdio server; no setup tool or automatic permission prompt."]
     static func parse(_ arguments: [String], readImage: (String) throws -> Data = readImage) throws -> Invocation {
-        var args = arguments
-        let end = args.firstIndex(of: "--") ?? args.count
-        let json = args.prefix(end).contains("--json"), help = args.prefix(end).contains("--help")
-        args = args.enumerated().filter { !($0.offset < end && $0.element == "--json") }.map(\.element)
-        if args.isEmpty || args == ["help"] || help { return Invocation(request: .help, json: json) }
+        let end = arguments.firstIndex(of: "--") ?? arguments.count
+        let head = arguments.prefix(end), json = head.contains("--json")
+        var args = arguments.enumerated().filter { !($0.offset < end && ["--json", "--help"].contains($0.element)) }.map(\.element)
+        // A leading --version is the global flag; inside a command it is that command's value option.
+        if args.first == "version" || args.first == "--version" {
+            guard args.count == 1 else { throw invalid("version takes no arguments") }
+            return Invocation(request: .version, json: json)
+        }
+        if args.isEmpty || head.contains("--help") || args.first == "help" {
+            let words = args.first == "help" ? Array(args.dropFirst()) : args
+            return Invocation(request: .help(try topic(words)), json: json)
+        }
         let special: [String: CLIRequest] = ["setup": .worker(.setup), "doctor": .worker(.doctor), "mcp": .mcp]
         var name = args.removeFirst()
         if let request = special[name] {
@@ -77,6 +85,25 @@ enum CLIParser {
             input["images"] = try Presentation.value([ImageInput(fileName: URL(fileURLWithPath: imagePath).lastPathComponent, contentType: imageType, bytes: readImage(imagePath))])
         } else if imageType != nil { throw invalid("--image-type requires --image") }
         return Invocation(request: .worker(try FacadeOperations.prepare(spec.toolName, arguments: input)), json: json)
+    }
+    static func topic(_ words: [String]) throws -> String? {
+        guard !words.isEmpty else { return nil }
+        let name = words.joined(separator: " ")
+        if words.count == 1, summaries[words[0]] != nil || FacadeOperations.definitions.contains(where: { $0.name == words[0] }) { return words[0] }
+        if words.count == 2, FacadeOperations.definitions.contains(where: { $0.name == name }) { return name }
+        throw invalid("Unknown command: \(name)")
+    }
+    static func helpEnvelope(_ topic: String?) throws -> OutputEnvelope {
+        guard let topic else { return OutputEnvelope(status: .ok, result: .object(["kind": .string("help"), "help": .string(help)])) }
+        let spec = FacadeOperations.definitions.first { $0.name == topic }
+        let options = spec?.options.keys.sorted().map { "--" + $0 }.joined(separator: " ") ?? ""
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let schema = try spec.map { ["Input JSON Schema:", String(decoding: try encoder.encode($0.inputSchema), as: UTF8.self)] } ?? []
+        let lines = ["reminder " + ([topic] + (spec?.positional ?? [])).joined(separator: " "),
+                     spec?.summary ?? summaries[topic]!, "Options: " + (options.isEmpty ? "(none)" : options)] + schema
+        var result: [String: JSONValue] = ["kind": .string("help"), "command": .string(topic), "help": .string(lines.joined(separator: "\n"))]
+        if let spec { result["inputSchema"] = spec.inputSchema; result["tool"] = .string(spec.toolName) }
+        return OutputEnvelope(status: .ok, result: .object(result))
     }
     static func invalid(_ message: String) -> Failure { ReminderFacade.invalid(message) }
     static func readImage(_ path: String) throws -> Data {

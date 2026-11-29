@@ -35,10 +35,10 @@ public struct WorkerComposition {
 }
 
 public enum BuildIdentity {
-    public static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.0" }
+    public static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0" }
     /// Runtime resolves this exact same executable. Development identity is deterministic, not a signing identity.
     public static var current: String {
-        (Bundle.main.object(forInfoDictionaryKey: "ReminderBuildID") as? String) ?? "reminders-poc-development-v1"
+        (Bundle.main.object(forInfoDictionaryKey: "ReminderBuildID") as? String) ?? "reminder-dev-v1"
     }
     public static var notes: [String] {
         ["Local acceptance is not proof of remote iCloud delivery.",

@@ -43,6 +43,25 @@ struct DoctorAndTextTests {
         let outside = Doctor.inspect(executable: directory.appendingPathComponent("reminder")) { _ in Issue.record("No bundle signature should be checked"); return .init(status: .passed, message: "") }
         #expect(outside.0.status == .failed); #expect(outside.1.status == .skipped)
     }
+    @Test func versionAndHelpEnvelopesCarryExactSchemas() throws {
+        let version = try #require(try localEnvelope(.version))
+        guard case .object(let metadata)? = version.result else { Issue.record("Missing version fields"); return }
+        #expect(metadata["kind"] == .string("version")); #expect(metadata["version"] == .string("0.3.0"))
+        #expect(metadata["buildID"] == .string(BuildIdentity.current))
+        let global = try #require(try localEnvelope(.help(nil)))
+        guard case .object(let fields)? = global.result, case .string(let text)? = fields["help"] else { Issue.record("Missing global help"); return }
+        #expect(text.contains("--version")); #expect(text.contains("Use 'reminder COMMAND --help [--json]' to inspect exact CLI options and JSON inputSchema."))
+        #expect(!text.contains("facade-api"))
+        for name in ["add", "sections edit", "setup", "mcp"] {
+            let envelope = try #require(try localEnvelope(.help(name)))
+            guard case .object(let data)? = envelope.result, case .string(let rendered)? = data["help"] else { Issue.record("Missing \(name) help"); continue }
+            #expect(!rendered.contains("facade-api"))
+            let spec = FacadeOperations.definitions.first { $0.name == name }
+            #expect(data["inputSchema"] == spec?.inputSchema)
+            if let spec { #expect(data["tool"] == .string(spec.toolName)) }
+            if name == "add" { #expect(rendered.contains("Input JSON Schema:")); #expect(rendered.contains("\"title\"")) }
+        }
+    }
     @Test func commonResultsRenderConciseHumanRowsWithVersion() throws {
         let item = Reminder(id: "fixture-id", fields: ReminderFields(title: "Buy milk", listID: "fixture-list", due: .date(CalendarDate(2030, 2, 3))))
         let show = try Presentation.output(.operation(ExecutionResult(status: .ok, result: .reminders([item]))))

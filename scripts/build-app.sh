@@ -2,11 +2,21 @@
 # Build/sign only our local distribution. Never install, launch, or request access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+archive=''
+build_args=()
+while (($#)); do
+    case "$1" in
+        --archive)
+            [[ $# -ge 2 && -n "$2" ]] || { echo 'Usage: --archive <path.tar.gz>' >&2; exit 1; }
+            archive="$2"; shift 2;;
+        *) build_args+=("$1"); shift;;
+    esac
+done
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
     echo 'Requires macOS 26+ on Apple silicon.' >&2; exit 1;
 }
-swift build -c release "$@"
-bin_dir="$(swift build -c release "$@" --show-bin-path)"
+swift build -c release "${build_args[@]+"${build_args[@]}"}"
+bin_dir="$(swift build -c release "${build_args[@]+"${build_args[@]}"}" --show-bin-path)"
 [[ ! -L dist && ! -L dist/reminder ]] || {
     echo 'Refusing symlinked distribution directory or wrapper.' >&2; exit 1;
 }
@@ -36,7 +46,7 @@ if [[ -z "$identity" && -f "$HOME/.config/reminders-cli/signing-identity" ]]; th
 fi
 identity="${identity:--}"
 if [[ "$identity" == - ]]; then
-    echo 'WARNING: ad-hoc signing is for this POC only; rebuilds may invalidate TCC consent.' >&2
+    echo 'Note: ad-hoc signing active; rebuilds or upgrades change code identity and may require re-running reminder setup.' >&2
 fi
 codesign --force --sign "$identity" --options runtime \
     --entitlements Resources/Reminder.entitlements "$app"
@@ -57,4 +67,9 @@ here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 exec "$here/Reminder.app/Contents/MacOS/reminder" "$@"
 WRAPPER
 chmod 755 dist/reminder
+if [[ -n "$archive" ]]; then
+    mkdir -p "$(dirname "$archive")"
+    COPYFILE_DISABLE=1 tar -czf "$archive" -C dist Reminder.app reminder
+    printf 'Archived dist/Reminder.app and dist/reminder to %s.\n' "$archive"
+fi
 printf 'Built dist/Reminder.app and dist/reminder (buildID %s). Not installed.\n' "$build_id"
