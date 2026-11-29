@@ -33,11 +33,6 @@ public enum Validation {
             }
         }
     }
-    public static func components(_ date: ReminderDate) -> [Int] {
-        let d = date.day
-        if case .localDateTime(_, let h, let m, let s) = date { return [d.year, d.month, d.day, h, m, s] }
-        return [d.year, d.month, d.day, 0, 0, 0]
-    }
     public static func recurrence(_ rule: Recurrence, due: ReminderDate) throws {
         guard rule.interval > 0, rule.monthDays.allSatisfy({ (-31...31).contains($0) && $0 != 0 }),
               rule.months.allSatisfy({ (1...12).contains($0) }) else {
@@ -63,8 +58,7 @@ public enum Validation {
         guard !listRequired || !f.listID.isEmpty else { throw Failure(.invalidInput, "List is required") }
         if let due = f.due { try date(due) }
         if let start = f.start { try date(start) }
-        if let due = f.due, let start = f.start,
-           components(due).lexicographicallyPrecedes(components(start)) {
+        if let due = f.due, let start = f.start, due < start {
             throw Failure(.invalidInput, "Start is after due date")
         }
         if let recurrence = f.recurrence {

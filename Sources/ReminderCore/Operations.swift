@@ -222,15 +222,16 @@ public final class Operations: @unchecked Sendable {
     }
     private func deleted() throws -> OperationResult {
         let snapshot = try io { try journal.read() }
-        var states: [String: [(DeletionEntry, RestorableState)]] = [:]
+        var states: [String: RestorableState] = [:]
         for entry in snapshot {
-            let state = try backend.restorableState(id: entry.id)
-            states[entry.id.lowercased(), default: []].append((entry, state))
+            let key = entry.id.lowercased()
+            if states[key] == nil { states[key] = try backend.restorableState(id: entry.id) }
         }
         let entries = try io { try journal.transaction { entries in
             var reconciled: [DeletionEntry] = []
             for var entry in entries {
-                guard let state = states[entry.id.lowercased()]?.first(where: { $0.0 == entry })?.1 else {
+                // Only the exact saved entry may be reconciled; a concurrent change keeps its intent.
+                guard snapshot.contains(entry), let state = states[entry.id.lowercased()] else {
                     reconciled.append(entry); continue
                 }
                 switch state {
@@ -275,11 +276,6 @@ public final class Operations: @unchecked Sendable {
         // parent is auxiliary evidence, not another restored/deleted child.
         let restoredRoot = try byID(id)
         let auxiliaryParentID = restoredRoot.fields.parentID
-        if let savedParent = entry?.parentID {
-            guard same(auxiliaryParentID, savedParent) else { throw Failure(.conflict, "Restored root changed its saved parent") }
-        } else if entry != nil, auxiliaryParentID != nil {
-            throw Failure(.conflict, "Restored root gained an unexpected parent")
-        }
         // Journal membership is evidence of a past delete, not proof that an
         // arbitrary receipt ID belongs to this restored tree. Establish actual
         // subtree membership from the restored root before consulting entries.

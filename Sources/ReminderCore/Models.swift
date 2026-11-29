@@ -18,13 +18,21 @@ public struct CalendarDate: Codable, Sendable, Equatable, Comparable {
         [lhs.year, lhs.month, lhs.day].lexicographicallyPrecedes([rhs.year, rhs.month, rhs.day])
     }
 }
-public enum ReminderDate: Codable, Sendable, Equatable {
+public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     case date(CalendarDate)
     case localDateTime(CalendarDate, hour: Int, minute: Int, second: Int)
     public var day: CalendarDate {
         switch self { case .date(let date), .localDateTime(let date, _, _, _): date }
     }
     public var hasTime: Bool { if case .localDateTime = self { true } else { false } }
+    /// Orders civil day then wall-clock time; a date-only value sorts at 00:00:00.
+    private var sortKey: (CalendarDate, Int, Int, Int) {
+        switch self {
+        case .date(let day): (day, 0, 0, 0)
+        case .localDateTime(let day, let hour, let minute, let second): (day, hour, minute, second)
+        }
+    }
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.sortKey < rhs.sortKey }
 }
 public enum Priority: String, Codable, Sendable, CaseIterable { case none, low, medium, high }
 public enum Frequency: String, Codable, Sendable { case hourly, daily, weekly, monthly, yearly }
