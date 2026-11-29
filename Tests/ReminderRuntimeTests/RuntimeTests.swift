@@ -94,6 +94,7 @@ struct ReminderRuntimeTests {
         let reply = RuntimeClient(executable: fixture.worker, arguments: ["hangAfter", artifact.path])
             .execute(request: Data(), buildID: "fixture-v1", deadline: 5, cancellation: token)
         #expect(reply.outcome == .outcomeUnknown(.cancelled))
+        #expect(reply.waitedForTerminationGrace)
         var status: Int32 = 0
         #expect(waitpid(try #require(reply.processID), &status, WNOHANG) == -1)
         #expect(errno == ECHILD)
@@ -124,16 +125,18 @@ struct ReminderRuntimeTests {
         #expect(gone)
     }
 
-    @Test func normalExitsDoNotEachWaitForTerminationGrace() {
-        // Aggregate the delay across calls so this allows ample process launch
-        // overhead while catching the former unconditional 100 ms per call.
-        let start = ProcessInfo.processInfo.systemUptime
-        for _ in 0..<25 {
-            let reply = run("echo")
-            #expect(reply.issue == nil)
-            #expect(reply.outcome == .result(Data("opaque\u{0}data".utf8)))
+    @Test func terminationGraceIsDeterministic() {
+        // A natural exit is observed before stop, so no grace period is entered.
+        for mode in ["echo", "mutation"] {
+            let reply = run(mode)
+            #expect(reply.outcome == .result(Data("opaque\u{0}data".utf8)), "mode: \(mode)")
+            #expect(!reply.waitedForTerminationGrace, "mode: \(mode)")
         }
-        #expect(ProcessInfo.processInfo.systemUptime - start < 2.25)
+        let artifact = fixture.directory.appendingPathComponent("grace-descendant-pid").path
+        #expect(!run("inheritedPipes", data: Data("finished".utf8), deadline: 5, artifact: artifact).waitedForTerminationGrace)
+        // Live workers must be stopped, entering the grace period before SIGKILL.
+        #expect(run("hangBefore", deadline: 2).waitedForTerminationGrace)
+        #expect(run("hangAfter", deadline: 2).waitedForTerminationGrace)
     }
 
     @Test func trailingCorruptionInvalidatesFinalResult() {

@@ -155,11 +155,12 @@ int rr_reap(int32_t pid, int *status) {
     return 1;
 }
 
-int rr_stop(int32_t pid, int *status) {
+int rr_stop(int32_t pid, int *status, int *waited_grace) {
     // Observe without reaping so the process group ID cannot be reused before
     // it is signalled. A finished leader needs no grace period of its own.
     int observed_status = 0;
     int exited = rr_reap(pid, &observed_status);
+    *waited_grace = exited != 1;
     kill(-pid, SIGTERM);
     kill(pid, SIGTERM);
     if (exited != 1) {

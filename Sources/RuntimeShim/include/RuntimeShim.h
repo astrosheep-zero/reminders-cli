@@ -30,4 +30,5 @@ int rr_write_all(int fd, const void *bytes, size_t length);
 // rr_stop must subsequently reap, even after an observed natural exit.
 int rr_reap(int32_t pid, int *status);
 // TERM process group, 100ms grace, KILL and wait. Also stops leftover descendants.
-int rr_stop(int32_t pid, int *status);
+// Reports via waited_grace whether the grace period was entered (0=already exited).
+int rr_stop(int32_t pid, int *status, int *waited_grace);

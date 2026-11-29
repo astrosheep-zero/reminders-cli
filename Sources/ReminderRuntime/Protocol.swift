@@ -62,6 +62,8 @@ public struct RuntimeReply: Sendable {
     public let issue: RuntimeIssue?
     public let exitStatus: Int32?
     public let processID: Int32?
+    /// The stop path entered the 100 ms termination grace; false when exit preceded it.
+    public let waitedForTerminationGrace: Bool
 }
 
 struct Frame: Codable {

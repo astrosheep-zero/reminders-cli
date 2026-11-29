@@ -21,7 +21,8 @@ public struct RuntimeClient: Sendable {
         let start = ProcessInfo.processInfo.systemUptime
         func refusal(_ issue: RuntimeIssue) -> RuntimeReply {
             RuntimeReply(outcome: .failed(issue), diagnostics: Data(), diagnosticsTruncated: false,
-                         mutationStarted: false, issue: issue, exitStatus: nil, processID: nil)
+                         mutationStarted: false, issue: issue, exitStatus: nil, processID: nil,
+                         waitedForTerminationGrace: false)
         }
         guard validBuildID(buildID), deadline.isFinite, deadline > 0,
               arguments.allSatisfy({ !$0.utf8.contains(0) }) else {
@@ -101,6 +102,7 @@ private struct Session {
 
     mutating func run(until end: TimeInterval, cancellation: RuntimeCancellation?) -> RuntimeReply {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var closedWaits = 0
         while issue == nil {
             if cancellation?.isCancelled == true { issue = .cancelled; break }
             let remaining = end - ProcessInfo.processInfo.systemUptime
@@ -113,6 +115,15 @@ private struct Session {
                 // Descendants may still hold the pipes open after the worker exits.
                 // Stop the group now, then drain its already committed output below.
                 break
+            }
+            if input < 0 && output < 0 && diagnostic < 0 {
+                // Every pipe is closed, so a natural exit follows within a moment. Yield
+                // briefly for rr_reap instead of a blind poll sleep that would either
+                // idle 20ms or preempt the child into rr_stop's 100ms grace.
+                if closedWaits == 50 { break }
+                closedWaits += 1
+                usleep(useconds_t(min(remaining, 0.001) * 1_000_000))
+                continue
             }
             var ready: Int32 = 0
             let polling = rr_poll(outbound == nil ? -1 : input, output, diagnostic,
@@ -160,7 +171,8 @@ private struct Session {
         // cancellation must not overlook a mutation marker queued just before termination.
         rr_close(input)
         var finalStatus: Int32 = 0
-        let stopped = rr_stop(child.pid, &finalStatus)
+        var waitedGrace: Int32 = 0
+        let stopped = rr_stop(child.pid, &finalStatus, &waitedGrace)
         if stopped == 0 { status = finalStatus }
         else if issue == nil { issue = .io(code: stopped) }
         for fd in [output, diagnostic] where fd >= 0 {
@@ -188,7 +200,7 @@ private struct Session {
         else { outcome = .failed(issue ?? .workerExited) }
         return RuntimeReply(outcome: outcome, diagnostics: diagnostics,
                             diagnosticsTruncated: diagnosticsTruncated, mutationStarted: mutation, issue: issue,
-                            exitStatus: status, processID: child.pid)
+                            exitStatus: status, processID: child.pid, waitedForTerminationGrace: waitedGrace == 1)
     }
 
     mutating func consumeDiagnostics(_ bytes: Data) {
