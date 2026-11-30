@@ -73,7 +73,7 @@ struct DoctorAndTextTests {
             #expect(text.split(separator: "\n").first?.hasSuffix("[--json]") == true)
             #expect(flags.allSatisfy { text.contains($0) })
         }
-        #expect(try CLIHelp.text("setup") == "Usage: reminder setup [--json]")
+        #expect(try CLIHelp.text("setup").hasPrefix("Usage: reminder setup [--json]"))
     }
     @Test func reminderOutputUsesFlatJSONAndShowsNonemptyDetails() throws {
         let fields = ReminderFields(title: "Buy milk", listID: "L", notes: "Remember oat\nCheck dates", due: .date(CalendarDate(2030, 2, 3)),

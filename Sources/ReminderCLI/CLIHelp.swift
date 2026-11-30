@@ -34,7 +34,7 @@ enum CLIHelp {
           --contact-phone <number> and --contact-email <address> (repeatable)
           --repeat hourly|daily|weekly|yearly|monthly [--every <N>] [--weekdays <CSV, e.g. mon,-1fri>] [--month-days <CSV>] [--months <CSV>] [--count <N> | --until <day>]
         """
-    private static let listFlags = "[--color <color>] [--icon <icon>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--reverse | --no-reverse] [--first | --last | --before <neighbor> | --after <neighbor>]"
+    private static let listFlags = "[--color red|orange|yellow|green|blue|purple|brown|gray|pink|indigo|rose|teal|light-blue|#RRGGBB] [--icon <sf-symbol>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--reverse | --no-reverse] [--first | --last | --before <neighbor> | --after <neighbor>]"
     private static let smartFlags = """
           --tag / --tags <tag> (repeatable or CSV), --tag-match all|any (requires tags; default all)
           --priority / --priorities low|medium|high (repeatable or CSV)
@@ -75,7 +75,7 @@ enum CLIHelp {
         "deleted": ("", "--json"), "restore": ("<id>... [--list <list>]", "id --list Inbox"),
         "image": ("<id|title> <image-id> [--out <path>]\n  Requires --out or --json.", "id image-id --out photo.jpg"),
         "catalog": ("", "--json"), "setup": ("", ""), "doctor": ("", "--json"), "version": ("", "--json"),
-        "lists": ("[add | edit | clear-completed | delete]", ""),
+        "lists": ("[add | edit | clear-completed | delete]\n  clear-completed <id|name> -y: remove all completed reminders from a list without deleting the list.", ""),
         "lists add": ("<name> " + listFlags, "Work --color blue"),
         "lists edit": ("<id|name> [--name <new-name>] [--clear color,icon,group] " + listFlags, "Work --clear color --pinned"),
         "lists clear-completed": ("<id|name> -y|--yes", "Work -y"), "lists delete": ("<id|name> -y|--yes", "Work -y"),
@@ -87,12 +87,17 @@ enum CLIHelp {
         "groups edit": ("<id|name> --name <new-name>", "Old --name New"), "groups delete": ("<id|name> -y|--yes", "Old -y"),
         "tags": ("[edit | delete]", ""), "tags edit": ("<tag> --name <new-name>", "old --name new"), "tags delete": ("<tag> -y|--yes", "old -y"),
         "smart-lists": ("[add | edit | delete]", ""),
-        "smart-lists add": ("<name> [--match all|any] [--color <color>] [--icon <icon>] <one or more filters>\n" + smartFlags, "Flagged --flagged"),
-        "smart-lists edit": ("<id|name> [--name <new-name>] [--match all|any] [--color <color>] [--icon <icon>] [--clear <fields>] [filters]\n"
+        "smart-lists add": ("<name> [--match all|any] [--color red|orange|yellow|green|blue|purple|brown|gray|pink|indigo|rose|teal|light-blue|#RRGGBB] [--icon <sf-symbol>] <one or more filters>\n" + smartFlags, "Flagged --flagged"),
+        "smart-lists edit": ("<id|name> [--name <new-name>] [--match all|any] [--color red|orange|yellow|green|blue|purple|brown|gray|pink|indigo|rose|teal|light-blue|#RRGGBB] [--icon <sf-symbol>] [--clear <fields>] [filters]\n"
             + smartFlags + "\n  Replace only supplied filter families. Keep at least one filter.\n  Clear: color,icon,tag,date,priority,flagged,list,location (aliases: tags,due,priorities,lists)", "Flagged --clear color --no-flagged"),
         "smart-lists delete": ("<id|name> -y|--yes", "Flagged -y"),
         "templates": ("[add | use | delete]", ""), "templates add": ("<name> --from-list <list> [--include-completed]", "Weekly --from-list Work"),
         "templates use": ("<id|name> [--name <new-list-name>]", "Weekly --name Monday"), "templates delete": ("<id|name> -y|--yes", "Weekly -y"),
+    ]
+
+    private static let descriptions: [String: String] = [
+        "catalog": "Returns all container IDs and names: lists, groups, sections, tags, smart-lists, templates.\n  Use IDs from catalog output as targets in other commands.",
+        "setup": "Grant Reminders access; run once before other commands (opens a system prompt if not yet authorized).",
     ]
 
     static func contains(_ command: String) -> Bool { entries[command] != nil }
@@ -103,6 +108,7 @@ enum CLIHelp {
         let prefix = "reminder " + command
         let lines = synopsis.split(separator: "\n", maxSplits: 1)
         let usage = "Usage: \(prefix)" + (lines.first.map { " " + $0 } ?? "") + " [--json]"
-        return usage + (lines.count == 2 ? "\n" + lines[1] : "") + (example.isEmpty ? "" : "\nExample: \(prefix) \(example)")
+        let desc = descriptions[command].map { "\n" + $0 } ?? ""
+        return usage + (lines.count == 2 ? "\n" + lines[1] : "") + desc + (example.isEmpty ? "" : "\nExample: \(prefix) \(example)")
     }
 }
