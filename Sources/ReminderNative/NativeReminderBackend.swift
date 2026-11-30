@@ -54,7 +54,7 @@ public final class NativeReminderBackend: ReminderBackend {
         do { return try body() } catch { throw Self.failure(error) }
     }
     private func store() throws -> RNBridge {
-        guard permission() == "fullAccess" else { throw Failure(.permission, "Reminders full access is required; run setup explicitly") }
+        guard permission() == "fullAccess" else { throw Failure(.permission, "Reminders access not granted. Run: reminder setup") }
         if let bridge { return bridge }
         let opened = try openBridge(); bridge = opened; return opened
     }
