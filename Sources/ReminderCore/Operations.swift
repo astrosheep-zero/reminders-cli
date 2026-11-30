@@ -167,6 +167,19 @@ public final class Operations: @unchecked Sendable {
             try resolveFields(&projected, catalog: catalog)
             try Validation.fields(projected, images: patch.addImages)
             var resolved = effective
+            if !effective.addTags.isEmpty || !effective.removeTags.isEmpty {
+                resolved.tags = .set(projected.tags)
+                resolved.addTags = []; resolved.removeTags = []
+            }
+            // Clear dependents the patch omitted so native receives the whole cascade atomically.
+            if effective.due == .clear {
+                if effective.recurrence == .absent, current.fields.recurrence != nil { resolved.recurrence = .clear }
+                if effective.alerts == .absent, !current.fields.alerts.isEmpty { resolved.alerts = .clear }
+                if effective.urgent == .absent, current.fields.urgent { resolved.urgent = .clear }
+            }
+            if case .set(.date) = effective.due, effective.urgent == .absent, current.fields.urgent {
+                resolved.urgent = .clear
+            }
             resolved.removeImageIDs = try patch.removeImageIDs.map { id in
                 guard let image = current.images.first(where: { same($0.id, id) }) else { throw Failure(.notFound, "Image to remove not found") }
                 return image.id

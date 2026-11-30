@@ -10,15 +10,18 @@ public final class NativeReminderBackend: ReminderBackend {
     private let openBridge: () throws -> RNBridge
     private let permission: () -> String
     private let preflight: ([String]) throws -> Void
+    private let now: () -> ReminderDate
 
     public convenience init() {
         self.init(openBridge: { try RNBridge.open() }, permission: Self.authorizationStatus)
     }
     init(openBridge: @escaping () throws -> RNBridge, permission: @escaping () -> String,
-         preflight: @escaping ([String]) throws -> Void = NativeReminderBackend.checkFeatures) {
+         preflight: @escaping ([String]) throws -> Void = NativeReminderBackend.checkFeatures,
+         now: @escaping () -> ReminderDate = { ReminderDate.localNow() }) {
         self.openBridge = openBridge
         self.permission = permission
         self.preflight = preflight
+        self.now = now
     }
     public static func authorizationStatus() -> String {
         switch RNAuthorizationStatus() {
@@ -207,7 +210,7 @@ public final class NativeReminderBackend: ReminderBackend {
             if let list = query.list {
                 criteria.append(["base": "listID", "arg0": ["entityName": "REMList", "uuid": list], "arg1": ["includeForSiri": [:]]])
             }
-            let hasDue = query.hasDueDate ?? (query.due != nil || query.dueFrom != nil || query.dueBefore != nil ? true : nil)
+            let hasDue = query.hasDueDate ?? (query.due != nil || query.dueFrom != nil || query.dueBefore != nil || query.today || query.overdue ? true : nil)
             for (name, value) in [("isCompleted", query.completed ?? (query.includeCompleted ? nil : false)),
                                   ("isFlagged", query.flagged), ("isUrgentForCurrentUser", query.urgent),
                                   ("isRecurrent", query.repeating), ("hasLocation", query.hasLocation), ("hasDueDate", hasDue)] {
@@ -237,17 +240,24 @@ public final class NativeReminderBackend: ReminderBackend {
     // REMSiriSearch has no verified exact priority, civil date, section, assignment or hierarchy predicates.
     private func needsPostFilter(_ query: ReminderQuery) -> Bool {
         query.priority != nil || query.due != nil || query.dueFrom != nil || query.dueBefore != nil
+            || query.today || query.overdue
             || query.section != nil || query.hasSection != nil || !(query.assignees ?? []).isEmpty
             || query.hasAssignee != nil || query.parent != nil || query.hasParent != nil || query.hasChildren != nil
             || query.sort != nil
     }
-    private func matchesPostFilter(_ item: Reminder, query: ReminderQuery) -> Bool {
+    // Internal for deterministic clock-seam tests; only `find` calls it in production.
+    func matchesPostFilter(_ item: Reminder, query: ReminderQuery) -> Bool {
         let fields = item.fields
         if let priority = query.priority, fields.priority != priority { return false }
         if case .date(let day) = query.due, fields.due?.day != day { return false }
         if let due = query.due, due.hasTime, fields.due != due { return false }
         if let from = query.dueFrom, !(fields.due.map { $0 >= from } ?? false) { return false }
         if let before = query.dueBefore, !(fields.due.map { $0 < before } ?? false) { return false }
+        if query.today || query.overdue {
+            guard let due = fields.due else { return false }
+            let instant = now()
+            if !(query.today && due.day == instant.day) && !(query.overdue && due.isOverdue(asOf: instant)) { return false }
+        }
         if let section = query.section, !Self.same(fields.sectionID, section) { return false }
         if let hasSection = query.hasSection, (fields.sectionID != nil) != hasSection { return false }
         if let assignees = query.assignees, !assignees.isEmpty,
@@ -260,7 +270,7 @@ public final class NativeReminderBackend: ReminderBackend {
     }
     /// Stable order with the original native order preserved on ties. Missing
     /// optional keys always sort after present keys, even when `reverse` is set.
-    private static func sortReminders(_ items: [Reminder], by sort: QuerySort?, reverse: Bool) -> [Reminder] {
+    static func sortReminders(_ items: [Reminder], by sort: QuerySort?, reverse: Bool) -> [Reminder] {
         guard let sort else { return items }
         return items.enumerated().sorted { lhs, rhs in
             switch compare(lhs.element, rhs.element, by: sort, reverse: reverse) {
@@ -276,6 +286,7 @@ public final class NativeReminderBackend: ReminderBackend {
         case .start: return optional(lhs.fields.start, rhs.fields.start, ascending: !reverse, before: { $0 < $1 })
         case .creation: return optional(lhs.creationDate, rhs.creationDate, ascending: !reverse, before: { $0 < $1 })
         case .modified: return optional(lhs.lastModifiedDate, rhs.lastModifiedDate, ascending: reverse, before: { $0 < $1 })
+        case .completed: return optional(lhs.completionDate, rhs.completionDate, ascending: reverse, before: { $0 < $1 })
         case .priority:
             let left = rank(lhs.fields.priority), right = rank(rhs.fields.priority)
             guard left != right else { return .orderedSame }

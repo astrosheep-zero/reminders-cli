@@ -20,6 +20,9 @@ struct OutputEnvelope: Codable {
     var result: ResultDTO? = nil
     var error: Failure? = nil
     var warnings: [String] = []
+    /// Plain-text names only; excluded from the JSON contract.
+    var display: DisplayDirectory? = nil
+    private enum CodingKeys: String, CodingKey { case status, result, error, warnings }
     var exitStatus: Int32 { error?.code.exitStatus ?? (status == .ok ? 0 : 6) }
     static let caution = "The operation may have taken effect. Do not blindly retry writes; inspect state first."
 
@@ -169,7 +172,7 @@ enum Presentation {
             output.result = ResultDTO(kind: .diagnostics, diagnostics: diagnostics)
             output.warnings += diagnostics.notes
             return output
-        case .operations(let items, let total, let batch):
+        case .operations(let items, let total, let batch, let display):
             let stopped = items.last.flatMap { $0.status == .ok ? nil : $0 }
             let committed = items.filter { $0.status == .ok && $0.mutated }
             var warnings = items.flatMap(warnings(for:))
@@ -187,7 +190,7 @@ enum Presentation {
                 result = ResultDTO(kind: .batch, completedCount: items.count - (stopped == nil ? 0 : 1), totalCount: total, items: displayed)
             } else if let stopped { result = try stopped.result.map(ResultDTO.init) }
             else { result = try merge(items.compactMap(\.result)).map(ResultDTO.init) }
-            return OutputEnvelope(status: stopped?.status ?? .ok, result: result, error: failure, warnings: warnings)
+            return OutputEnvelope(status: stopped?.status ?? .ok, result: result, error: failure, warnings: warnings, display: display)
         }
     }
 

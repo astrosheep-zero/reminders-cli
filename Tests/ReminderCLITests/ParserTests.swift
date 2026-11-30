@@ -5,7 +5,7 @@ import ReminderCore
 
 struct ParserTests {
     private func operations(_ args: [String]) throws -> [Command] {
-        guard case .worker(.operations(let commands, batchMode: false)) = try CLIParser.parse(args).request else {
+        guard case .worker(.operations(let commands, batchMode: false, _)) = try CLIParser.parse(args).request else {
             throw invalid("Expected CLI operations")
         }
         return commands
@@ -61,7 +61,7 @@ struct ParserTests {
         #expect(try operations(["restore", "a", "b", "--list", "Work"]) == [.restore(id: "a", list: "Work"), .restore(id: "b", list: "Work")])
         let literal = try CLIParser.parse(["show", "--", "--help", "--json", "-x"])
         #expect(!literal.json)
-        #expect(literal.request == .worker(.operations([.show("--help"), .show("--json"), .show("-x")], batchMode: false)))
+        #expect(literal.request == .worker(.operations([.show("--help"), .show("--json"), .show("-x")], batchMode: false, display: true)))
     }
 
     @Test func findFiltersAndContainers() throws {
@@ -178,10 +178,10 @@ struct ParserTests {
         #expect(invocation.json)
         let expected = try operations(["add", "Trip", "--due=2030-03-04", "--tags=a,b"]) + operations(["done", "--", "--literal"])
             + operations(["find", "Trip", "--no-flagged", "--limit=7"]) + operations(["sections", "edit", "S", "--list=L", "--before=N"])
-        #expect(invocation.request == .worker(.operations(expected, batchMode: true)))
+        #expect(invocation.request == .worker(.operations(expected, batchMode: true, display: false)))
         let stdin = try FileHandle(forReadingFrom: url)
         defer { try? stdin.close() }
-        #expect(try CLIParser.parse(["batch"], stdin: stdin).request == invocation.request)
+        #expect(try CLIParser.parse(["batch", "--json"], stdin: stdin).request == invocation.request)
         try Data(#"[{"op":"done","id":"A"},{"op":"add","title":"B","due":"2030-03-04Z"}]"#.utf8).write(to: url)
         #expect(throws: Failure.self) { try CLIParser.parse(["batch", "--file", url.path]) }
     }
@@ -234,7 +234,7 @@ struct ParserTests {
         #expect(throws: Failure.self) { try operations(["add", "X", "--image=\(jpeg.path)"]) }
         let invocation = try CLIParser.parse(["image", "R", "I", "--out=\(jpeg.path)"])
         #expect(invocation.imageOut == jpeg.path)
-        #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], batchMode: false)))
+        #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], batchMode: false, display: true)))
     }
     @Test func structuralFindFlagsAndSubtaskShowParse() throws {
         guard case .find(let query) = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane",
@@ -259,5 +259,34 @@ struct ParserTests {
         let expected = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane", "--top-level",
             "--has-children", "--sort=title", "--reverse"]) + operations(["show", "R", "--include-subtasks"])
         #expect(try CLIParser.batchCommands(Data(input.utf8)) == expected)
+    }
+
+    @Test func multiTargetEditSharesOnePatchAndGuardsSingleTargetOptions() throws {
+        var patch = ReminderPatch()
+        patch.notes = .set("note")
+        patch.addTags = ["work", "urgent"]
+        patch.removeTags = ["old"]
+        let commands = try operations(["edit", "A", "B", "--notes=note", "--add-tag=work", "--add-tags=urgent", "--remove-tag=old"])
+        #expect(commands == [.update(id: "A", version: nil, patch: patch), .update(id: "B", version: nil, patch: patch)])
+        var single = ReminderPatch()
+        single.flagged = .set(true)
+        #expect(try operations(["edit", "A", "--flagged"]) == [.update(id: "A", version: nil, patch: single)])
+    }
+    @Test(arguments: [
+        ["edit"], ["edit", "A", "B", "--expect-version=token"], ["edit", "A", "B", "--first"],
+        ["edit", "A", "B", "--before=B"], ["edit", "A", "B", "--remove-image=image"],
+        ["edit", "A", "B", "--title=New", "--clear=title"], ["edit", "A", "--tag=work", "--add-tag=home"],
+        ["edit", "A", "--add-tag=work", "--remove-tag=work"], ["add", "A", "--add-tag=work"],
+    ]) func invalidEditTargetsAndTagDeltas(_ args: [String]) {
+        #expect(throws: Failure.self) { try CLIParser.parse(args) }
+    }
+    @Test func batchTagDeltasAndDailyFilters() throws {
+        let input = #"[{"op":"edit","id":"A","add-tag":"work","remove-tag":["old","stale"]},{"op":"find","today":true},{"op":"find","overdue":true},{"op":"find","today":true,"overdue":true,"sort":"completed","reverse":true}]"#
+        var delta = ReminderPatch(); delta.addTags = ["work"]; delta.removeTags = ["old", "stale"]
+        var today = ReminderQuery(); today.today = true
+        var overdue = ReminderQuery(); overdue.overdue = true
+        var union = ReminderQuery(); union.today = true; union.overdue = true; union.sort = .completed; union.reverse = true
+        #expect(try CLIParser.batchCommands(Data(input.utf8)) ==
+            [.update(id: "A", version: nil, patch: delta), .find(today), .find(overdue), .find(union)])
     }
 }

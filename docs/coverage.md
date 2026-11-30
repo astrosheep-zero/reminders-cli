@@ -6,8 +6,8 @@ This is a feature reference, not a certification of native or account-specific b
 
 All families below are exposed by the [CLI](cli.md). `setup` is the only command that can prompt for access.
 
-- Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority, civil due day/local time/range, section, shared-assignee, and parent/child hierarchy filters before pagination, and deterministic pre-pagination sorting by due, start, priority, creation, modified or title. Smart-list search is a separate mode that also accepts sorting. Show and update use direct by-ID lookup and native title-equals resolution; `show --subtasks` appends active subtasks without duplicate rows. Ambiguous names refuse.
-- Reminder fields: title, notes, URL, priority, flagged, urgent, completion, tags, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
+- Reminders: find, show, create, multi-target edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority, civil due day/local time/range, today, overdue, section, shared-assignee, and parent/child hierarchy filters before pagination, and deterministic pre-pagination sorting by due, start, priority, creation, modified, completion or title. Edit adds or removes individual tags without replacing the set, and dependent recurrence/alerts/urgency follow a cleared due unless explicitly set. Smart-list search is a separate mode that also accepts sorting. Show and update use direct by-ID lookup and native title-equals resolution; `show --subtasks` appends active subtasks without duplicate rows. Ambiguous names refuse.
+- Reminder fields: title, notes, URL, priority, flagged, urgent, completion, incremental tag add/remove, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
 - Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort family with direction, and ordering.
 - Groups: enumerate, add, `edit --name`, delete. Nonempty group deletion refuses.
 - Sections: list-scoped listing, add, sparse name/order edit, delete. `sections add --before|--after` creates and orders in one native save. A neighbor must belong to the same list.
@@ -32,7 +32,7 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 - Cross-list parenting, nesting deeper than one level, self-parenting, and invalid section or neighbor references refuse. A parent with subtasks moves across lists with its subtree in one save. Subtasks cannot also belong to a section.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
 - No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
-- Ordinary search does not expose scope or creation/modification/completion date range predicates; it can sort by creation or modification date, and missing dates sort last. Civil due filters use local calendar values; time-zone suffixes are not accepted.
+- Ordinary search does not expose scope or creation/modification/completion date range predicates; it can sort by creation, modification or completion date, and missing dates sort last. Civil due filters, `--today` and `--overdue` use local calendar values; time-zone suffixes are not accepted.
 
 ## Images and permissions
 

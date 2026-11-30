@@ -149,7 +149,7 @@ if args.count > 1 && args[1] == "worker" {
         try channel.finish(result: workerPayload(output))
         exit(0)
     }
-    precondition(request == .operations([.complete(id: "fixture-id", version: nil, completed: true)], batchMode: false))
+    precondition(request == .operations([.complete(id: "fixture-id", version: nil, completed: true)], batchMode: false, display: false))
     if args[3] == "after" { try channel.mutationStarted() }
     try String(getpid()).write(toFile: args[2], atomically: true, encoding: .utf8)
     while true { _ = sleep(1) }

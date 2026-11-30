@@ -40,12 +40,12 @@ enum CLIParser {
             if !wantsJSON, commands.contains(where: { if case .image = $0 { true } else { false } }) {
                 throw invalid("A batch containing image requires --json; use standalone image for --out")
             }
-            request = .worker(.operations(commands, batchMode: true))
+            request = .worker(.operations(commands, batchMode: true, display: !wantsJSON))
         default:
             out = name == "image" ? try input.take("out") : nil
             if let out { try Validation.name(out) }
             else if name == "image", !wantsJSON { throw invalid("Use image --out <path> or --json") }
-            request = .worker(.operations(try commands(name, &input, attachments: AttachmentBudget()), batchMode: false))
+            request = .worker(.operations(try commands(name, &input, attachments: AttachmentBudget()), batchMode: false, display: !wantsJSON))
             return Invocation(request: request, json: wantsJSON, imageOut: out)
         }
         try input.finish(0...0)
@@ -86,7 +86,15 @@ enum CLIParser {
                 }
             }
         case "edit":
-            result = [try .update(id: a.target(), version: a.version(), patch: a.reminderPatch(attachments: attachments, edit: true))]
+            guard !ids.isEmpty else { throw invalid("edit needs at least one target") }
+            let version = try a.version()
+            let patch = try a.reminderPatch(attachments: attachments, targets: ids.count, edit: true)
+            guard version == nil || ids.count == 1 else { throw invalid("--expect-version requires one target") }
+            guard ids.count == 1 || patch.position == .absent else {
+                throw invalid("Ordering options (--first, --last, --before, --after) require one target on edit")
+            }
+            guard ids.count == 1 || patch.removeImageIDs.isEmpty else { throw invalid("--remove-image requires one target on edit") }
+            result = ids.map { .update(id: $0, version: version, patch: patch) }
         case "image": result = [try .image(reminderID: a.target(count: 2), imageID: ids[1])]
         case "deleted", "catalog":
             try a.finish(0...0)
@@ -102,9 +110,10 @@ struct Arguments {
     private(set) var positionals: [String]
     private var values: [String: [BatchValue]] = [:]
     private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes", "first", "last",
-        "has-section", "has-assignee", "has-parent", "has-children", "subtasks", "reverse"]
+        "has-section", "has-assignee", "has-parent", "has-children", "subtasks", "reverse", "today", "overdue"]
     static func key(_ flag: String) -> String {
         ["tags": "tag", "exclude-tags": "exclude-tag", "alerts": "alert", "priorities": "priority", "lists": "list",
+         "add-tags": "add-tag", "remove-tags": "remove-tag",
          "no-location": "has-location", "no-due": "has-due", "no-completed": "completed", "no-flagged": "flagged",
          "no-urgent": "urgent", "no-pinned": "pinned", "no-repeating": "repeating",
          "assignees": "assignee", "no-section": "has-section", "no-assignee": "has-assignee", "unassigned": "has-assignee",

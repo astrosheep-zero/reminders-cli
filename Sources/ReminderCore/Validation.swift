@@ -16,6 +16,8 @@ public enum Validation {
             throw Failure(.invalidInput, "Due-from must precede due-before")
         }
         if !dueFilters.isEmpty && query.hasDueDate == false { throw Failure(.invalidInput, "Due filters conflict with no-due") }
+        if (query.today || query.overdue) && !dueFilters.isEmpty { throw Failure(.invalidInput, "--today/--overdue conflict with explicit due filters") }
+        if (query.today || query.overdue) && query.hasDueDate == false { throw Failure(.invalidInput, "Due filters conflict with no-due") }
         try [query.section, query.parent].compactMap { $0 }.forEach(name)
         try (query.assignees ?? []).forEach(name)
         if query.section != nil && query.hasSection == false { throw Failure(.invalidInput, "Section filter conflicts with no-section") }
@@ -24,7 +26,7 @@ public enum Validation {
         }
         if query.parent != nil && query.hasParent == false { throw Failure(.invalidInput, "Parent filter conflicts with no-parent") }
         if query.reverse && query.sort == nil { throw Failure(.invalidInput, "--reverse requires --sort") }
-        if query.smartList != nil && (!dueFilters.isEmpty || query.priority != nil || query.completed != nil || query.text != nil
+        if query.smartList != nil && (!dueFilters.isEmpty || query.today || query.overdue || query.priority != nil || query.completed != nil || query.text != nil
             || query.matching != nil || query.tags != nil || query.excludeTags != nil || query.tagMatch != nil || query.list != nil
             || query.flagged != nil || query.urgent != nil || query.repeating != nil || query.hasLocation != nil || query.hasDueDate != nil
             || query.section != nil || query.hasSection != nil || !(query.assignees ?? []).isEmpty || query.hasAssignee != nil

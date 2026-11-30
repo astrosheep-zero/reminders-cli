@@ -1244,4 +1244,48 @@ struct OperationsTests {
             #expect(backend.lastQuery?.sort == .due && backend.lastQuery?.reverse == true)
         }
     }
+
+    @Test func dueCascadeAndIncrementalTagsResolveToExactNativeState() throws {
+        try fixture { backend, url in
+            let engine = Operations(backend: backend, journalURL: url)
+            let timed = ReminderDate.localDateTime(CalendarDate(2030, 1, 2), hour: 9, minute: 0, second: 0)
+            backend.items["R1"]!.fields.due = timed
+            backend.items["R1"]!.fields.recurrence = Recurrence(frequency: .daily)
+            backend.items["R1"]!.fields.alerts = [EarlyAlert(before: 30, unit: .minutes)]
+            backend.items["R1"]!.fields.urgent = true
+            var clear = ReminderPatch(); clear.due = .clear
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: clear)).status == .ok)
+            let cleared = backend.items["R1"]!.fields
+            #expect(cleared.due == nil && cleared.recurrence == nil && cleared.alerts.isEmpty && !cleared.urgent)
+            let sent = try #require(backend.patches.last)
+            #expect(sent.recurrence == .clear && sent.alerts == .clear && sent.urgent == .clear)
+
+            backend.items["R1"]!.fields.due = timed
+            backend.items["R1"]!.fields.recurrence = Recurrence(frequency: .weekly)
+            backend.items["R1"]!.fields.alerts = [EarlyAlert(before: 1, unit: .hours)]
+            backend.items["R1"]!.fields.urgent = true
+            var dateOnly = ReminderPatch(); dateOnly.due = .set(.date(CalendarDate(2030, 1, 3)))
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: dateOnly)).status == .ok)
+            #expect(!backend.items["R1"]!.fields.urgent)
+            #expect(backend.items["R1"]!.fields.recurrence != nil && backend.items["R1"]!.fields.alerts.count == 1)
+            #expect(backend.patches.last?.urgent == .clear)
+
+            var contradictory = ReminderPatch(); contradictory.due = .clear; contradictory.urgent = .set(true)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: contradictory)).error?.code == .invalidInput)
+            var repeatAfterClear = ReminderPatch(); repeatAfterClear.due = .clear
+            repeatAfterClear.recurrence = .set(Recurrence(frequency: .daily))
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: repeatAfterClear)).error?.code == .invalidInput)
+
+            backend.items["R1"]!.fields.tags = ["home", "Work"]
+            var delta = ReminderPatch(); delta.addTags = ["errand", "ERrand"]; delta.removeTags = ["work"]
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: delta)).status == .ok)
+            #expect(backend.items["R1"]!.fields.tags == ["home", "errand"])
+            #expect(backend.patches.last?.tags == .set(["home", "errand"]))
+            #expect(backend.patches.last?.addTags == [] && backend.patches.last?.removeTags == [])
+            var conflict = ReminderPatch(); conflict.tags = .set(["x"]); conflict.addTags = ["y"]
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: conflict)).error?.code == .invalidInput)
+            var overlap = ReminderPatch(); overlap.addTags = ["z"]; overlap.removeTags = ["Z"]
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: overlap)).error?.code == .invalidInput)
+        }
+    }
 }

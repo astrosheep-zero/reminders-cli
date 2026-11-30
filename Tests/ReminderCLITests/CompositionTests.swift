@@ -97,7 +97,7 @@ struct CompositionTests {
         backend.failSave = "B"
         let worker = composition(backend)
         let commands = try CLIParser.batchCommands(Data(#"[{"op":"done","id":"A"},{"op":"show","id":"A"},{"op":"add","title":"B"},{"op":"add","title":"C"}]"#.utf8))
-        let request = WorkerRequest.operations(commands, batchMode: true)
+        let request = WorkerRequest.operations(commands, batchMode: true, display: true)
         let output = try transport(worker.execute(request) {}, request, marked: true)
         #expect(output.exitStatus == 5 && output.status == .unknown)
         #expect(backend.saves == ["A", "B"])
@@ -124,7 +124,7 @@ struct CompositionTests {
         #expect(try transport(failed, done, marked: false).error?.code == .conflict)
         #expect(backend.saves.isEmpty)
         #expect(try transport(failed, done, marked: true).exitStatus == 5)
-        let wrongKind = WorkerResponse.operations(items: [.init(index: 0, execution: .init(status: .ok, result: .catalog(Catalog())), mutated: true)], totalCount: 1, batchMode: false)
+        let wrongKind = WorkerResponse.operations(items: [.init(index: 0, execution: .init(status: .ok, result: .catalog(Catalog())), mutated: true)], totalCount: 1, batchMode: false, display: nil)
         #expect(try transport(wrongKind, done, marked: true).exitStatus == 5)
         #expect(Presentation.transport(.result(Data("garbled".utf8)), request: done, sawMutation: true).exitStatus == 5)
         #expect(Presentation.transport(.result(Data("garbled".utf8)), request: done, sawMutation: false).exitStatus == 6)
@@ -167,5 +167,17 @@ struct CompositionTests {
         let setup = worker.execute(.setup) { marked = true }
         #expect(marked)
         #expect(try transport(setup, .setup, marked: true).exitStatus == 3)
+    }
+
+    @Test func plainTextCarriesDisplayNamesWhilePlusJSONOmitsThem() throws {
+        let backend = FixtureBackend()
+        let worker = composition(backend)
+        let show = try request(["show", "A"])
+        let output = try transport(worker.execute(show) {}, show, marked: false)
+        #expect(output.display?.lists["fixture-list"] == "Inbox")
+        #expect(try output.text().contains("list=Inbox (fixture-list)"))
+        #expect(!String(decoding: try output.json(), as: UTF8.self).contains("display"))
+        let jsonShow = try request(["show", "A", "--json"])
+        #expect(try transport(worker.execute(jsonShow) {}, jsonShow, marked: false).display == nil)
     }
 }

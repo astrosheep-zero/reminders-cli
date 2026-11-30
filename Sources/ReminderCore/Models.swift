@@ -64,6 +64,18 @@ public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     }
     public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
     public func encode(to encoder: Encoder) throws { try iso8601.encode(to: encoder) }
+    /// Local civil wall-clock instant, never an absolute UTC conversion.
+    public static func localNow(_ instant: Date = Date(), timeZone: TimeZone = .current) -> Self {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: instant)
+        return .localDateTime(CalendarDate(parts.year!, parts.month!, parts.day!),
+                              hour: parts.hour!, minute: parts.minute!, second: parts.second!)
+    }
+    /// An all-day value is overdue only after its civil day passes; a timed value once its wall-clock time passes.
+    public func isOverdue(asOf now: Self) -> Bool {
+        switch self { case .date(let day): day < now.day; case .localDateTime: self < now }
+    }
 }
 
 private enum TagKey: String, CodingKey {
@@ -305,6 +317,8 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
     public var urgent: Change<Bool> = .absent
     public var completed: Change<Bool> = .absent
     public var tags: Change<[String]> = .absent
+    public var addTags: [String] = []
+    public var removeTags: [String] = []
     public var parentID: Change<String> = .absent
     public var sectionID: Change<String> = .absent
     public var position: Change<Position> = .absent
@@ -314,7 +328,8 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
     public init() {}
     fileprivate enum CodingKeys: String, CodingKey {
         case title, listID, notes, due, start, recurrence, alerts, location, contact, url
-        case priority, flagged, urgent, completed, tags, parentID, sectionID, position, assigneeID, addImages, removeImageIDs
+        case priority, flagged, urgent, completed, tags, addTags, removeTags
+        case parentID, sectionID, position, assigneeID, addImages, removeImageIDs
     }
     public func draft(title: String) throws -> ReminderDraft {
         try ReminderDraft(fields: applying(to: ReminderFields(title: title, listID: "")), images: addImages)
@@ -335,9 +350,32 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
         f.flagged = flagged.applying(to: f.flagged, cleared: false) ?? false
         f.urgent = urgent.applying(to: f.urgent, cleared: false) ?? false
         f.completed = completed.applying(to: f.completed, cleared: false) ?? false
-        f.tags = tags.applying(to: f.tags, cleared: []) ?? []
+        if tags != .absent {
+            guard addTags.isEmpty, removeTags.isEmpty else {
+                throw Failure(.invalidInput, "Cannot combine --tag/--clear tag with --add-tag/--remove-tag")
+            }
+            f.tags = tags.applying(to: f.tags, cleared: []) ?? []
+        } else if !addTags.isEmpty || !removeTags.isEmpty {
+            try Validation.tags(addTags + removeTags)
+            let removed = Set(removeTags.map { $0.lowercased() })
+            guard addTags.allSatisfy({ !removed.contains($0.lowercased()) }) else {
+                throw Failure(.invalidInput, "Cannot add and remove the same tag")
+            }
+            var merged = f.tags.filter { !removed.contains($0.lowercased()) }
+            for tag in addTags where !merged.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                merged.append(tag)
+            }
+            f.tags = merged
+        }
         f.parentID = parentID.applying(to: f.parentID); f.sectionID = sectionID.applying(to: f.sectionID)
         f.position = position.applying(to: f.position); f.assigneeID = assigneeID.applying(to: f.assigneeID)
+        // Dependent fields only follow an omitted patch field; explicit contradictions still fail validation.
+        if due == .clear {
+            if recurrence == .absent { f.recurrence = nil }
+            if alerts == .absent { f.alerts = [] }
+            if urgent == .absent { f.urgent = false }
+        }
+        if case .set(.date) = due, urgent == .absent { f.urgent = false }
         // A container move drops the old container's address fields and its neighbor.
         if !same(f.listID, old.listID), !old.listID.isEmpty {
             if sectionID == .absent { f.sectionID = nil }
@@ -371,7 +409,7 @@ public struct ReminderDraft: Codable, Sendable, Equatable {
     }
 }
 public enum SearchMatching: String, Codable, Sendable, Equatable { case exact, prefix, word }
-public enum QuerySort: String, Codable, Sendable, Equatable { case due, start, priority, creation, modified, title }
+public enum QuerySort: String, Codable, Sendable, Equatable { case due, start, priority, creation, modified, completed, title }
 public struct ReminderQuery: Codable, Sendable, Equatable {
     public var text: String?
     public var matching: SearchMatching?
@@ -389,6 +427,8 @@ public struct ReminderQuery: Codable, Sendable, Equatable {
     public var hasDueDate: Bool?
     public var priority: Priority?
     public var due: ReminderDate?, dueFrom: ReminderDate?, dueBefore: ReminderDate?
+    /// Civil-day and reference-clock filters resolved by the backend against local now.
+    public var today: Bool = false, overdue: Bool = false
     public var section: String?, hasSection: Bool?
     public var assignees: [String]?, hasAssignee: Bool?
     public var parent: String?, hasParent: Bool?, hasChildren: Bool?

@@ -9,7 +9,16 @@ func workerPayload(_ payload: some Encodable) throws -> Data {
 }
 
 enum WorkerRequest: Codable, Sendable, Equatable {
-    case operations([Command], batchMode: Bool), setup, doctor
+    case operations([Command], batchMode: Bool, display: Bool), setup, doctor
+}
+
+/// Friendly names resolved in the worker for plain text only; never part of the `--json` contract.
+struct DisplayDirectory: Codable, Sendable, Equatable {
+    var lists: [String: String] = [:]
+    var groups: [String: String] = [:]
+    var sections: [String: String] = [:]
+    var members: [String: String] = [:]
+    var reminders: [String: String] = [:]
 }
 
 typealias BatchItemResult = BatchItem<OperationResult>
@@ -55,14 +64,15 @@ struct Diagnostics: Codable, Sendable {
 }
 
 enum WorkerResponse: Codable, Sendable {
-    case operations(items: [BatchItemResult], totalCount: Int, batchMode: Bool), diagnostics(Diagnostics)
+    case operations(items: [BatchItemResult], totalCount: Int, batchMode: Bool, display: DisplayDirectory?)
+    case diagnostics(Diagnostics)
 
     func validate(request: WorkerRequest, sawMutation: Bool) throws {
         let contradiction = Failure(.outcomeUnknown, "Worker response contradicts the mutation marker or request")
         switch (request, self) {
         case (.setup, .diagnostics): return
         case (.doctor, .diagnostics(let report)) where !sawMutation && report.error == nil: return
-        case (.operations(let commands, let batch), .operations(let items, let count, let mode)):
+        case (.operations(let commands, let batch, _), .operations(let items, let count, let mode, _)):
             guard sawMutation == items.contains(where: \.mutated),
                   !items.contains(where: { $0.mutated && $0.status == .failed }) else { throw contradiction }
             guard count == commands.count, batch == mode, items.count <= count,

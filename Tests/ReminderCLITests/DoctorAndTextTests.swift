@@ -160,7 +160,33 @@ struct DoctorAndTextTests {
             BatchItem(index: 0, status: .ok, result: .reminders([item]), error: nil, warnings: [], mutated: false),
             BatchItem(index: 1, status: .ok, result: .reminders([twin, child]), error: nil, warnings: [], mutated: false)
         ]
-        let output = try Presentation.output(.operations(items: items, totalCount: 2, batchMode: false))
+        let output = try Presentation.output(.operations(items: items, totalCount: 2, batchMode: false, display: nil))
         #expect(output.result?.reminders?.map(\.reminder.id) == ["R", "C"])
+    }
+
+    @Test func plainTextResolvesNamesAndIndentsNestedSubtasksWithoutChangingJSON() throws {
+        let list = ReminderList(id: "L", fields: ListFields(name: "Inbox", groupID: "G", kind: .groceries, sort: .due, reverse: true),
+                                members: [Member(id: "A", name: "Doe")])
+        let parent = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L", sectionID: "S", assigneeID: "A"))
+        let child = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L", parentID: "P"))
+        let display = DisplayDirectory(lists: ["l": "Inbox"], groups: ["g": "Home"], sections: ["s": "Today"],
+                                       members: ["a": "Doe"], reminders: ["p": "Parent"])
+
+        var rows = try OutputEnvelope(result: ResultDTO(.reminders([parent, child])))
+        rows.display = display
+        let text = try rows.text().split(separator: "\n").map(String.init)
+        #expect(text[0].hasPrefix("P  [ ] Parent") && text[0].contains("list=Inbox (L)"))
+        #expect(text.contains("  sectionID: Today (S)") && text.contains("  assigneeID: Doe (A)"))
+        #expect(text.contains { $0.hasPrefix("  ↳ C  [ ] Child") && $0.contains("list=Inbox (L)") })
+        #expect(text.contains("    parentID: Parent (P)"))
+        #expect(!String(decoding: try rows.json(), as: UTF8.self).contains("display"))
+
+        var lists = try OutputEnvelope(result: ResultDTO(.catalog(Catalog(lists: [list]), scope: .lists)))
+        lists.display = display
+        #expect(try lists.text() == "L  Inbox  [groceries]  group=Home (G)  sort=due:reverse  members=Doe(A)\n")
+        #expect(!String(decoding: try lists.json(), as: UTF8.self).contains("display"))
+
+        let loose = try OutputEnvelope(result: ResultDTO(.reminders([child])))
+        #expect(try loose.text().hasPrefix("C  [ ] Child"))
     }
 }

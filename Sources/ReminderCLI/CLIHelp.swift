@@ -46,16 +46,22 @@ enum CLIHelp {
           --has-location | --no-location; --has-due | --no-due; --priority none|low|medium|high
           --due <date> | [--due-from <date>] [--due-before <date>]; dates use YYYY-MM-DD[THH:MM[:SS]], no timezone
           --due matches a whole civil day or exact date-time. Bounds start inclusive/end exclusive; incompatible with --no-due.
+          --today | --overdue (today's civil day, or past due; all-day items are overdue only after their day passes; combine for the union)
+          --today/--overdue are incompatible with due and --no-due
           --section <id|name> | --no-section; --assignee <id|name|me> (repeatable) | --unassigned | --has-assignee
           --parent <id|title> | --top-level | --no-parent; --subtasks (= --has-parent); --has-children | --no-children
-          --sort due|start|priority|creation|modified|title [--reverse]
+          --sort due|start|priority|creation|modified|completed|title [--reverse]
           --section and --parent push their list down when --list is omitted. Sorting precedes --limit/--offset; missing dates sort last.
           --smart-list <id|name> (only with --include-completed, --sort/--reverse and pagination)
           --limit <positive integer> (default 100), --offset <nonnegative integer> (default 0)
         """, "milk --priority high --due-from 2030-02-03"),
         "show": ("<id|title>... [--subtasks | --include-subtasks]", "id1 id2 --subtasks --json"),
         "add": ("<title>... [options]\n" + reminderFlags, "'Buy milk' --due 2030-02-03"),
-        "edit": ("<id|title> [--title <title>] [--expect-version <token>] [--remove-image <id>] [--clear <fields>] [options]\n" + reminderFlags + "\nClear: notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee (aliases: recurrence,alerts,tags)", "id --clear notes,start --flagged"),
+        "edit": ("<id|title>... [--title <title>] [--expect-version <token>] [--remove-image <id>] [--add-tag/--add-tags <tag>] [--remove-tag/--remove-tags <tag>] [--clear <fields>] [options]\n" + reminderFlags
+            + "\nClear: notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee (aliases: recurrence,alerts,tags)\n"
+            + "Tag deltas keep untouched tags and cannot combine with --tag/--clear tag.\n"
+            + "--expect-version, --remove-image and ordering flags require one target.\n"
+            + "--clear due also clears omitted repeat/alert/urgent; date-only --due clears omitted urgent.", "id1 id2 --add-tag errands --remove-tags old"),
         "done": ("<id|title>... [--expect-version <token>]", "id1 id2"),
         "undo": ("<id|title>... [--expect-version <token>]", "id"),
         "delete": ("<id|title>... [--expect-version <token>]", "id --expect-version TOKEN"),

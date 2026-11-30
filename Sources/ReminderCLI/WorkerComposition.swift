@@ -20,9 +20,10 @@ struct WorkerComposition {
             var diagnostic = diagnose(false)
             diagnostic.error = failure
             return .diagnostics(diagnostic)
-        case .operations(let commands, let batch):
+        case .operations(let commands, let batch, let display):
             var itemMutated = false, items: [BatchItemResult] = []
-            let engine = Operations(backend: backend(), journalURL: journalURL) {
+            let engineBackend = backend()
+            let engine = Operations(backend: engineBackend, journalURL: journalURL) {
                 itemMutated = true
                 try beforeMutation()
             }
@@ -32,7 +33,8 @@ struct WorkerComposition {
                 items.append(item)
                 if item.status != .ok { break }
             }
-            return .operations(items: items, totalCount: commands.count, batchMode: batch)
+            return .operations(items: items, totalCount: commands.count, batchMode: batch,
+                               display: display ? Self.displayDirectory(for: items, backend: engineBackend) : nil)
         }
     }
 }
@@ -46,4 +48,45 @@ enum BuildIdentity {
          "Ad-hoc rebuilds may lose TCC consent. No permission prompts occur except explicit setup."]
     }
     static var sandbox: String { SandboxState.current.rawValue }
+}
+
+extension WorkerComposition {
+    /// Best-effort names for plain text; lookup failures never change a command's outcome.
+    static func displayDirectory(for items: [BatchItemResult], backend: any ReminderBackend) -> DisplayDirectory? {
+        var records: [Reminder] = [], resultLists: [ReminderList] = [], resultSections: [Section] = []
+        var historyListIDs: [String] = []
+        for item in items where item.status == .ok {
+            switch item.result {
+            case .reminders(let rows): records += rows
+            case .mutation(let receipt): records += receipt.reminders; resultLists += receipt.lists
+            case .catalog(let catalog, _): resultLists += catalog.lists; resultSections += catalog.sections
+            case .deleted(let history): historyListIDs += history.entries.map(\.listID)
+            default: break
+            }
+        }
+        guard !records.isEmpty || !resultLists.isEmpty || !resultSections.isEmpty || !historyListIDs.isEmpty else { return nil }
+        var directory = DisplayDirectory()
+        func key(_ id: String) -> String { id.lowercased() }
+        let lists = (try? backend.catalog([.lists]))?.lists ?? resultLists
+        for list in lists {
+            directory.lists[key(list.id)] = list.fields.name
+            for member in list.members { directory.members[key(member.id)] = member.name }
+        }
+        if lists.contains(where: { $0.fields.groupID != nil }), let groups = try? backend.catalog([.groups]) {
+            for group in groups.groups { directory.groups[key(group.id)] = group.name }
+        }
+        for record in records { directory.reminders[key(record.id)] = record.fields.title }
+        for section in resultSections { directory.sections[key(section.id)] = section.name }
+        var listIDs: [String] = [], seen = Set<String>()
+        for listID in records.filter({ $0.fields.sectionID != nil }).map(\.fields.listID) + resultSections.map(\.listID) {
+            if seen.insert(key(listID)).inserted { listIDs.append(listID) }
+        }
+        for listID in listIDs {
+            guard let catalog = try? backend.catalog([.sections], listID: listID) else { continue }
+            for section in catalog.sections where section.listID.caseInsensitiveCompare(listID) == .orderedSame {
+                directory.sections[key(section.id)] = section.name
+            }
+        }
+        return directory
+    }
 }

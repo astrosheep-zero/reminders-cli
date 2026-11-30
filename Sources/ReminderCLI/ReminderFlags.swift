@@ -23,6 +23,10 @@ extension Arguments {
         query.due = try date("due")
         query.dueFrom = try date("due-from")
         query.dueBefore = try date("due-before")
+        let today = try bool("today"), overdue = try bool("overdue")
+        guard today != false, overdue != false else { throw invalid("Invalid boolean for --today/--overdue") }
+        query.today = today == true
+        query.overdue = overdue == true
         query.section = try take("section")
         query.hasSection = try bool("has-section")
         let assignees = try many("assignee")
@@ -76,6 +80,18 @@ extension Arguments {
         patch.completed = try change("completed", bool("completed"))
         let tags = try csv("tag")
         patch.tags = try change("tag", tags.isEmpty ? nil : tags)
+        if edit {
+            patch.addTags = try csv("add-tag")
+            patch.removeTags = try csv("remove-tag")
+            if !patch.addTags.isEmpty || !patch.removeTags.isEmpty {
+                guard patch.tags == .absent else { throw invalid("Cannot combine --tag/--clear tag with --add-tag/--remove-tag") }
+                try Validation.tags(patch.addTags + patch.removeTags)
+                let removed = Set(patch.removeTags.map { $0.lowercased() })
+                guard patch.addTags.allSatisfy({ !removed.contains($0.lowercased()) }) else {
+                    throw invalid("Cannot add and remove the same tag")
+                }
+            }
+        }
         patch.parentID = try change("parent", take("parent"))
         patch.sectionID = try change("section", take("section"))
         patch.assigneeID = try change("assignee", take("assignee"))
