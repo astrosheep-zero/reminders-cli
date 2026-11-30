@@ -62,21 +62,21 @@ try:
         raise RuntimeError('Unexpected created reminder; stop without cleanup')
     item_id = only_uuid(items[0]['id'])
     item = reminder(run('show', item_id), item_id)
-    run('edit', item_id, '--expect-version', item['version'], '--notes', 'isolated smoke fixture')
+    run('edit', item_id, '--notes', 'isolated smoke fixture')
     item = reminder(run('show', item_id), item_id)
     if item.get('notes') != 'isolated smoke fixture':
         raise RuntimeError('Edit readback mismatch')
-    run('done', item_id, '--expect-version', item['version'])
+    run('done', item_id)
     item = reminder(run('show', item_id), item_id)
     if not item['completed']:
         raise RuntimeError('Completion readback mismatch')
-    run('delete', item_id, '--expect-version', item['version'])
+    run('delete', item_id)
     # Never enumerate/reconcile the user's global deleted journal as a smoke-test shortcut.
     run('restore', item_id, '--list', list_id)
     item = reminder(run('show', item_id), item_id)
     if item['listID'].lower() != list_id.lower():
         raise RuntimeError('Restore destination mismatch')
-    run('delete', item_id, '--expect-version', item['version'])
+    run('delete', item_id)
     # Only the UUID returned for THIS run's newly created list is eligible for cleanup.
     run('lists', 'delete', list_id, '--yes')
     print('Isolated local CRUD/delete/restore completed. No remote iCloud delivery claim.')

@@ -132,9 +132,8 @@ public final class Operations: @unchecked Sendable {
             // Recheck support with normalized values too (resolved list/account can affect capabilities).
             try backend.checkSupport(for: .create(draft))
             return .mutation(try mutate { try backend.createReminder(draft) })
-        case .update(let reference, let version, let patch):
+        case .update(let reference, let patch):
             let current = try reminder(reference)
-            try check(current, version)
             let catalog = try backend.catalog([.lists])
             var effective = patch
             var explicitListID: String?
@@ -200,16 +199,16 @@ public final class Operations: @unchecked Sendable {
             try relationships(projected, current: current)
             // Snapshot the whole subtree before a cross-list parent move enters native.
             let tree = movedList && !current.childIDs.isEmpty ? try deletionTree(current) : nil
-            try backend.checkSupport(for: .update(id: current.id, version: version, patch: resolved))
+            try backend.checkSupport(for: .update(id: current.id, patch: resolved))
             for item in tree ?? [current] { try recheck(item) }
             // Still an optimistic read/check/save, not atomic compare-and-swap.
             return .mutation(try mutate { try backend.updateReminder(id: current.id, patch: resolved) })
-        case .complete(let reference, let version, let completed):
+        case .complete(let reference, let completed):
             var patch = ReminderPatch(); patch.completed = .set(completed)
-            return try run(.update(id: reference, version: version, patch: patch))
-        case .delete(let reference, let version):
-            let root = try reminder(reference); try check(root, version)
-            try backend.checkSupport(for: .delete(id: root.id, version: version))
+            return try run(.update(id: reference, patch: patch))
+        case .delete(let reference):
+            let root = try reminder(reference)
+            try backend.checkSupport(for: .delete(id: root.id))
             let records = try deletionTree(root)
             return .mutation(try deleting(records) { try backend.deleteReminders(ids: records.map(\.id)) })
         case .deleted: return try deleted()
@@ -245,10 +244,11 @@ public final class Operations: @unchecked Sendable {
         guard let item = try backend.reminder(id: id) else { throw Failure(.notFound, "Reminder not found: \(id)") }
         return item
     }
-    private func check(_ item: Reminder, _ version: String?) throws {
-        if let version, try item.version() != version { throw Failure(.conflict, "Reminder changed: \(item.id)") }
+    private func recheck(_ item: Reminder) throws {
+        guard try byID(item.id).canonicalSnapshot() == item.canonicalSnapshot() else {
+            throw Failure(.conflict, "Reminder changed: \(item.id)")
+        }
     }
-    private func recheck(_ item: Reminder) throws { try check(byID(item.id), item.version()) }
     private func resolveFields(_ fields: inout ReminderFields, catalog: Catalog) throws {
         let list = try resolveList(fields.listID, catalog); fields.listID = list.id
         if let parent = fields.parentID { fields.parentID = try reminder(parent).id }
@@ -548,8 +548,6 @@ public final class Operations: @unchecked Sendable {
             guard list == nil || scope == .sections else { throw Failure(.invalidInput, "List filter requires sections scope") }
         case .find(let query): try Validation.query(query)
         case .create(let draft): try Validation.fields(draft.fields, images: draft.images, listRequired: false)
-        case .update(_, let version, _), .complete(_, let version, _), .delete(_, let version):
-            guard version != "" else { throw Failure(.invalidInput, "Expected version must not be empty") }
         case .list(.create(let fields)): try Validation.list(fields)
         case .list(.update(_, let patch, let clear)): try patch.validate(clear: clear)
         case .group(.create(let name)), .group(.rename(_, let name)), .template(.create(let name, _, _)), .template(.use(_, .some(let name))):
@@ -566,7 +564,7 @@ public final class Operations: @unchecked Sendable {
         case .list(.delete(_, let yes)), .list(.clearCompleted(_, let yes)), .group(.delete(_, let yes)),
              .section(.delete(_, _, let yes)), .tag(.delete(_, let yes)), .smartList(.delete(_, let yes)), .template(.delete(_, let yes)):
             guard yes else { throw Failure(.invalidInput, "Explicit confirmation required") }
-        case .show(_, _), .restore, .deleted, .image, .template(.use(_, nil)): break
+        case .show(_, _), .update, .complete, .delete, .restore, .deleted, .image, .template(.use(_, nil)): break
         }
     }
 }

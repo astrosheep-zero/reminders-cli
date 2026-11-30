@@ -17,7 +17,7 @@ All families below are exposed by the [CLI](cli.md). `setup` is the only command
 - Soft deletion and recovery: journaled intent before save, known root/children and saved parent evidence, strict restore readback. Scope is `toolOnly`, never all-system Recently Deleted. No permanent purge.
 - Diagnostics: `doctor` inspects bundle metadata and the static signature without prompting; the sentinel read runs only when full access is already granted.
 
-The CLI projects typed results into JSON with a `kind` discriminator, flat reminder/list records, and civil ISO date strings. Core owns the reusable field values and validation; Native owns search execution, including pre-pagination matching of exact priority, civil due, section, assignment and hierarchy filters and pre-pagination sorting. CLI presentation adds version and mutation count to the public records and maps failure codes to exit statuses. Text reads include details below each reminder summary. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
+The CLI projects typed results into JSON with a `kind` discriminator, flat reminder/list records, and civil ISO date strings. Core owns the reusable field values and validation; Native owns search execution, including pre-pagination matching of exact priority, civil due, section, assignment and hierarchy filters and pre-pagination sorting. CLI presentation adds mutation count to the public records and maps failure codes to exit statuses. Text reads include details below each reminder summary. Sparse edits distinguish absent, set, and explicit clear. The final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands share one worker and stop at the first failed or unknown item without rolling back earlier saves.
 
 ## Intentional refusals and unsupported native shapes
 
@@ -38,7 +38,7 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 
 Ordinary reminder reads and image removal use attachment metadata only, including attachments not yet downloaded from iCloud (their `fileName` is synthesized and `sourceURL` omitted). `add`/`edit --image` supply up to 16 MiB of raw input bytes through the 24 MiB worker payload. Only explicit `reminder image` reads existing attachment bytes, and it reads exactly the requested attachment; `--out <path>` writes them atomically.
 
-The isolated worker disclaims the caller's TCC responsibility, so an explicit byte read is attributed to the packaged `Reminder.app`. Without Full Disk Access for that app, macOS returns `NSCocoaErrorDomain/257` and the command reports `permission` (exit 3). Grant Full Disk Access to `Reminder.app` under System Settings > Privacy & Security > Full Disk Access, then retry:
+The isolated worker disclaims the caller's TCC responsibility, so an explicit byte read is attributed to the packaged `RemindersBridge.app`. Without Full Disk Access for that app, macOS returns `NSCocoaErrorDomain/257` and the command reports `permission` (exit 3). Grant Full Disk Access to `RemindersBridge.app` under System Settings > Privacy & Security > Full Disk Access, then retry:
 
 ```sh
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
@@ -48,10 +48,10 @@ An attachment that is missing or not downloaded from iCloud reports `notFound` (
 
 ## Local save versus iCloud
 
-A successful save means local-system acceptance on this Mac. It is not independent proof that another device received the change through iCloud. Cross-device delivery and second-device observation remain unverified. Container edits are local read/merge/save and can race a concurrent device even when reminder version checks are in use.
+A successful save means local-system acceptance on this Mac. It is not independent proof that another device received the change through iCloud. Cross-device delivery and second-device observation remain unverified. Container edits are local read/merge/save and can race a concurrent device even when the pre-save snapshot recheck is in use.
 
 ## Evidence status
 
-Offline tests cover flat records and typed CLI parsing, civil date/priority pagination, sparse filter edits, Core validation and journals, native translation and ABI preflight, single-save section ordering, worker isolation and cancellation, per-item batch receipts, and a 16 MiB image round trip. They never request permission, open a real Reminders store, or modify user data. Earlier signed builds were exercised against live data; those results do not certify v0.5.0.
+Offline tests cover flat records and typed CLI parsing, civil date/priority pagination, sparse filter edits, Core validation and journals, native translation and ABI preflight, single-save section ordering, worker isolation and cancellation, per-item operation receipts, and a 16 MiB image round trip. They never request permission, open a real Reminders store, or modify user data. Earlier signed builds were exercised against live data; those results do not certify v0.5.0.
 
 `scripts/live-smoke` is syntax-checked only for this release and is not executed by verification. A live run requires already granted access and fresh explicit opt-in (`REMINDER_LIVE_SMOKE=I_UNDERSTAND_THIS_WRITES_TEST_DATA`). It creates run-owned fixtures, verifies exact IDs, and stops without cleanup on failure or uncertainty. Its receipts may be needed to inspect remaining fixtures.

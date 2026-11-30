@@ -82,7 +82,7 @@ public final class NativeReminderBackend: ReminderBackend {
             switch command {
             case .create(let draft):
                 features = try reminderFeatures("reminder.create", Translation.creationFields(draft.fields), images: draft.images)
-            case .update(_, _, let patch):
+            case .update(_, let patch):
                 features = try reminderFeatures("reminder.update", Translation.patch(patch), images: patch.addImages)
             case .smartList(.create(let smart)):
                 _ = try SmartFilters.data(smart.filters, match: smart.match); _ = try Translation.color(smart.color)

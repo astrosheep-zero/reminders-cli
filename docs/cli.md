@@ -18,12 +18,12 @@ Use `--flag value` or `--flag=value`; use `--` before literal dash-prefixed posi
 - `find --due <date>` matches all-day and timed reminders on a civil day, or an exact local date-time with a time component. Alternatively, use `--due-from <date>` (inclusive), `--due-before <date>` (exclusive), or both in ascending order. A date-only bound is the start of its civil day. Civil values use `YYYY-MM-DD[THH:MM[:SS]]` without a zone. These date flags conflict with `--no-due`.
 - `find --sort due|start|priority|creation|modified|completed|title [--reverse]` orders all matches before `--limit`/`--offset` are applied. `--reverse` requires `--sort`. Ties keep native order. Missing values sort last for date, creation/modified and completed keys even with `--reverse`. Default directions: ascending `due`/`start`/`creation`/`title`, most-recent-first `modified` and `completed`, and `high`→`none` priority.
 - `find --smart-list <id|name>` replaces ordinary search criteria, including priority, civil due, section, assignee and hierarchy flags. It can be combined with `--include-completed`, `--sort`/`--reverse`, `--limit` (positive, default 100), or `--offset` (nonnegative, default 0). Sorting hydrates all matching IDs first; without `--sort`, the native ID slice is read as before. Ordinary searches also support pagination; exact priority, section, assignee, hierarchy and civil due filters apply before pagination.
-- `show <id|title>... [--subtasks | --include-subtasks]` reads one or more reminders and returns their version tokens. By default it returns only the requested rows; `--subtasks` appends their active subtasks in native order. Exact titles resolve through native lookup; ambiguous references fail. Multi-target results deduplicate the same reminder by case-insensitive ID. Prefer IDs in scripts.
+- `show <id|title>... [--subtasks | --include-subtasks]` reads one or more reminders. By default it returns only the requested rows; `--subtasks` appends their active subtasks in native order. Exact titles resolve through native lookup; ambiguous references fail. Multi-target results deduplicate the same reminder by case-insensitive ID. Prefer IDs in scripts.
 - `add <title>...` creates one reminder per title, sharing options. Without `--list`, it uses the explicit parent's list, then an explicit `--before`/`--after` neighbor's list and container, otherwise the unique default list. Omitted `--section` and `--parent` likewise follow that neighbor; an explicitly supplied container that contradicts the neighbor fails `invalidInput`.
-- `edit <id|title>...` changes only the supplied properties on every target in one worker session, merging the receipts. Use `--title` to change the title, `--clear` to clear values, and `--remove-image <image-id>` to remove attachments. `--add-tag`/`--add-tags` and `--remove-tag`/`--remove-tags` add or remove individual tags from the existing set instead of replacing it; they cannot combine with `--tag`/`--clear tag`, and the same tag cannot be added and removed. `--clear due` also clears an omitted `repeat`, `alert` and `urgent`, and an all-day `--due YYYY-MM-DD` clears an omitted `urgent`; an explicit contradiction such as `--clear due --urgent` still fails. Clearable names: `notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee`. `recurrence`, `alerts`, and `tags` are accepted equivalents for `repeat`, `alert`, and `tag`. You cannot set and clear the same property in one edit. `--expect-version`, `--remove-image` and ordering flags require exactly one target.
+- `edit <id|title>...` changes only the supplied properties on every target in one worker session, merging the receipts. Use `--title` to change the title, `--clear` to clear values, and `--remove-image <image-id>` to remove attachments. `--add-tag`/`--add-tags` and `--remove-tag`/`--remove-tags` add or remove individual tags from the existing set instead of replacing it; they cannot combine with `--tag`/`--clear tag`, and the same tag cannot be added and removed. `--clear due` also clears an omitted `repeat`, `alert` and `urgent`, and an all-day `--due YYYY-MM-DD` clears an omitted `urgent`; an explicit contradiction such as `--clear due --urgent` still fails. Clearable names: `notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee`. `recurrence`, `alerts`, and `tags` are accepted equivalents for `repeat`, `alert`, and `tag`. You cannot set and clear the same property in one edit. `--remove-image` and ordering flags require exactly one target.
 - `done <id|title>...`, `undo <id|title>...`, and `delete <id|title>...` complete, uncomplete, and soft-delete. `deleted` lists this tool's journal, not system-wide Recently Deleted. `restore <id>... [--list <list>]` uses the saved or explicitly supplied destination.
 
-`edit`, `done`, `undo`, and `delete` accept optional `--expect-version <token>` for **one** target. A stale token fails with `conflict`; get a fresh token after upgrading. Without the flag, the tool still rechecks the snapshot just before mutation; neither mode is an atomic cross-device compare-and-swap.
+`edit`, `done`, `undo`, and `delete` recheck the captured snapshot just before mutation; this is not an atomic cross-device compare-and-swap.
 
 ### Flat reminder fields
 
@@ -81,41 +81,21 @@ reminder smart-lists edit May --priority high --clear flagged
 reminder image REMINDER_ID IMAGE_ID --out ./photo.jpg --json
 ```
 
-`--out` atomically writes the bytes and returns `kind`, `fileName`, `contentType`, `byteCount`, and `savedPath`, without base64 data. Without `--out`, use `--json` to get base64 `bytes`; plain text refuses. This explicit read can require [Full Disk Access for `Reminder.app`](install.md#current-limitations). Ordinary reads return attachment metadata, not bytes.
+`--out` atomically writes the bytes and returns `kind`, `fileName`, `contentType`, `byteCount`, and `savedPath`, without base64 data. Without `--out`, use `--json` to get base64 `bytes`; plain text refuses. This explicit read can require [Full Disk Access for `RemindersBridge.app`](install.md#current-limitations). Ordinary reads return attachment metadata, not bytes.
 
-## Batches and partial results
+## Multi-target commands and partial results
 
-`batch [--file <path>]` reads a UTF-8 JSON array from the file or stdin (16 MiB limit). Each flat object is one operation with an `op` string (e.g. `"sections add"`) and these positional keys:
-
-- `add`: `title`.
-- `lists add`, `sections add`, `groups add`, `smart-lists add`, `templates add`: `name`.
-- `tags edit` and `tags delete`: `tag` (or `id` if `tag` is absent).
-- `image`: `id` and `image-id`.
-- `find`, `deleted`, `catalog`, `lists`, `sections`, `groups`, `tags`, `smart-lists`, `templates`: no positional keys.
-- Other target operations: `id`. For example, `groups edit` also takes the `name` option.
-
-Other keys are CLI options without `--`; ordering uses `"first":true`, `"last":true`, `"before":"<neighbor>"`, or `"after":"<neighbor>"`. Typed JSON values include strings, numbers for numeric options, booleans for switches, and arrays for multi-value options (strings, or integers for `month-days` and `months`; `assignee` arrays are never comma-split). No nulls, nested objects, or duplicate keys. Use `"yes":true` for confirmation. `"completed":false` or `"no-completed":true` both request the negative switch; `unassigned`, `top-level`, `no-section`, `no-assignee`, `no-parent`, `no-children`, `no-due`, `no-location`, `no-flagged`, `no-urgent`, `no-pinned`, and `no-repeating` also accept `true`. `include-subtasks` mirrors `subtasks`. Do not send both forms of one switch. Image reads in a batch require `--json`; use standalone `image --out` to save a file.
-
-```sh
-reminder batch --json <<'JSON'
-[
-  {"op":"add","title":"Buy milk","due":"2030-05-09","tags":["home","errands"]},
-  {"op":"find","text":"Buy milk","no-completed":true,"priority":"none","limit":10}
-]
-JSON
-```
-
-Batches and multi-target commands run sequentially in one worker, stop at the first failure or unknown outcome, and do not roll back earlier saves. Multi-target success merges reminder rows or mutation receipts. On partial stop, the top-level error retains affected IDs from committed items and any known IDs from the stopping item. Inspect the result and current state; do not blindly replay writes.
+`show`, `add`, `edit`, `done`, `undo`, `delete`, and `restore` run their targets sequentially in one worker, stop at the first failure or unknown outcome, and do not roll back earlier saves. Multi-target success merges reminder rows or mutation receipts. On partial stop, the top-level error retains affected IDs from committed items and any known IDs from the stopping item. Inspect the result and current state; do not blindly replay writes.
 
 ## Text, JSON, and exit status
 
-Text `find` and `show` start each reminder with its ID, completion checkbox and title, followed by available `due`/`start`, priority, flag, urgency, tags, list name and ID, and version. Non-empty notes, URL, recurrence, alerts, location, contact, parent/section/assignee names and IDs, and order references, image metadata, child IDs and timestamps appear on indented lines. A subtask whose parent is also in the output is prefixed with `  ↳ ` and its details are indented with it. List text shows `[groceries]`, `group=<name> (<id>)`, and non-manual `sort=<family>[:reverse]`. These names are display-only: `--json` rows keep flat IDs. Use `--json` rather than parsing the text lines.
+Text `find` and `show` start each reminder with its ID, completion checkbox and title, followed by available `due`/`start`, priority, flag, urgency, tags, and list name and ID. Non-empty notes, URL, recurrence, alerts, location, contact, parent/section/assignee names and IDs, and order references, image metadata, child IDs and timestamps appear on indented lines. A subtask whose parent is also in the output is prefixed with `  ↳ ` and its details are indented with it. List text shows `[groceries]`, `group=<name> (<id>)`, and non-manual `sort=<family>[:reverse]`. These names are display-only: `--json` rows keep flat IDs. Use `--json` rather than parsing the text lines.
 
 `--json` writes one envelope to stdout: `{"status":"ok|failed|unknown","result":…,"error":…,"warnings":[]}`. `result` and `error` are omitted when absent. Results have a `kind` discriminator. Mutation results put `affectedIDs`, `reminders`, `lists`, and `count` inside `mutation`. Errors contain `code`, `message`, `affectedIDs`, and, when available, `underlyingCode`.
 
-Reminder rows (`result.reminders[]` for `find` and `show`) have top-level keys such as `id`, `title`, `listID`, `completed`, `alerts`, and `version`. List rows (`result.lists[]` for `lists`) likewise expose `id`, `name`, `pinned`, `isDefault`, and `members` directly. The same record shapes appear under `result.catalog` and `result.mutation` where applicable. Mutation results include `count` (the number of affected IDs). Absent optional properties are omitted.
+Reminder rows (`result.reminders[]` for `find` and `show`) have top-level keys such as `id`, `title`, `listID`, `completed`, and `alerts`. List rows (`result.lists[]` for `lists`) likewise expose `id`, `name`, `pinned`, `isDefault`, and `members` directly. The same record shapes appear under `result.catalog` and `result.mutation` where applicable. Mutation results include `count` (the number of affected IDs). Absent optional properties are omitted.
 
-A batch returns `kind:"batch"`, `completedCount` (successful items), `totalCount`, and zero-based `items` with status, result/error, warnings, and `mutated` (entered the mutation boundary, not proof of success). Skipped items are not in `items`. Worker diagnostics go to stderr.
+Worker diagnostics go to stderr.
 
 - `0` success; `1` invalid input; `2` not found, ambiguous, or conflict.
 - `3` permission or sandbox; `4` unsupported; `5` outcome unknown; `6` backend, I/O, or internal error.

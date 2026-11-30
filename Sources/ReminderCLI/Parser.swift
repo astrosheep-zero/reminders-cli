@@ -13,7 +13,7 @@ struct Invocation: Equatable {
 func invalid(_ message: String) -> Failure { Failure(.invalidInput, message) }
 
 enum CLIParser {
-    static func parse(_ arguments: [String], stdin: FileHandle = .standardInput) throws -> Invocation {
+    static func parse(_ arguments: [String]) throws -> Invocation {
         let head = Invocation.prefix(arguments)
         let json = head.filter { $0 == "--json" }
         let help = head.filter { $0 == "-h" || $0 == "--help" }
@@ -33,19 +33,11 @@ enum CLIParser {
         case "-V", "--version", "version": request = .version
         case "setup": request = .worker(.setup)
         case "doctor": request = .worker(.doctor)
-        case "batch":
-            let path = try input.take("file")
-            try input.finish(0...0)
-            let commands = try batchCommands(readBounded(path, stdin: stdin, label: "Batch input"))
-            if !wantsJSON, commands.contains(where: { if case .image = $0 { true } else { false } }) {
-                throw invalid("A batch containing image requires --json; use standalone image for --out")
-            }
-            request = .worker(.operations(commands, batchMode: true, display: !wantsJSON))
         default:
             out = name == "image" ? try input.take("out") : nil
             if let out { try Validation.name(out) }
             else if name == "image", !wantsJSON { throw invalid("Use image --out <path> or --json") }
-            request = .worker(.operations(try commands(name, &input, attachments: AttachmentBudget()), batchMode: false, display: !wantsJSON))
+            request = .worker(.operations(try commands(name, &input, attachments: AttachmentBudget()), display: !wantsJSON))
             return Invocation(request: request, json: wantsJSON, imageOut: out)
         }
         try input.finish(0...0)
@@ -79,22 +71,18 @@ enum CLIParser {
                 let list = try a.take("list")
                 result = ids.map { .restore(id: $0, list: list) }
             } else {
-                let version = try a.version()
-                guard version == nil || ids.count == 1 else { throw invalid("--expect-version requires one target") }
                 result = ids.map { id in
-                    name == "delete" ? .delete(id: id, version: version) : .complete(id: id, version: version, completed: name == "done")
+                    name == "delete" ? .delete(id: id) : .complete(id: id, completed: name == "done")
                 }
             }
         case "edit":
             guard !ids.isEmpty else { throw invalid("edit needs at least one target") }
-            let version = try a.version()
             let patch = try a.reminderPatch(attachments: attachments, targets: ids.count, edit: true)
-            guard version == nil || ids.count == 1 else { throw invalid("--expect-version requires one target") }
             guard ids.count == 1 || patch.position == .absent else {
                 throw invalid("Ordering options (--first, --last, --before, --after) require one target on edit")
             }
             guard ids.count == 1 || patch.removeImageIDs.isEmpty else { throw invalid("--remove-image requires one target on edit") }
-            result = ids.map { .update(id: $0, version: version, patch: patch) }
+            result = ids.map { .update(id: $0, patch: patch) }
         case "image": result = [try .image(reminderID: a.target(count: 2), imageID: ids[1])]
         case "deleted", "catalog":
             try a.finish(0...0)
@@ -107,8 +95,9 @@ enum CLIParser {
 }
 
 struct Arguments {
+    private enum Option: Equatable { case flag(Bool), text(String) }
     private(set) var positionals: [String]
-    private var values: [String: [BatchValue]] = [:]
+    private var values: [String: [Option]] = [:]
     private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes", "first", "last",
         "has-section", "has-assignee", "has-parent", "has-children", "subtasks", "reverse", "today", "overdue"]
     static func key(_ flag: String) -> String {
@@ -120,11 +109,11 @@ struct Arguments {
          "no-parent": "has-parent", "top-level": "has-parent", "no-children": "has-children", "include-subtasks": "subtasks",
          "no-reverse": "reverse"][flag] ?? flag
     }
-    mutating func insert(_ flag: String, _ value: BatchValue) throws {
+    private mutating func insert(_ flag: String, _ value: Option) throws {
         let key = Self.key(flag), negative = flag.hasPrefix("no-") || flag == "unassigned" || flag == "top-level"
         if Self.switches.contains(key) {
-            guard case .bool(let enabled) = value, !negative || enabled else { throw invalid("Invalid boolean for --\(flag)") }
-            values[key, default: []].append(.bool(!negative && enabled))
+            guard case .flag = value else { throw invalid("Invalid boolean for --\(flag)") }
+            values[key, default: []].append(.flag(!negative))
         } else {
             values[key, default: []].append(value)
         }
@@ -150,18 +139,18 @@ struct Arguments {
             let flag = token == "-y" ? "yes" : String(parts[0].dropFirst(2))
             if Self.switches.contains(Self.key(flag)) {
                 guard parts.count == 1 else { throw invalid("Invalid switch \(token)") }
-                try insert(flag, .bool(true))
+                try insert(flag, .flag(true))
             } else {
                 guard let value = parts.count == 2 ? String(parts[1]) : args.popFirst(), !value.hasPrefix("--") || parts.count == 2 else {
                     throw invalid("Missing value for --\(flag)")
                 }
-                try insert(flag, .string(value))
+                try insert(flag, .text(value))
             }
         }
         try positionals.forEach(Validation.name)
     }
 
-    private mutating func scalar<T>(_ key: String, _ parse: (BatchValue) -> T?) throws -> T? {
+    private mutating func scalar<T>(_ key: String, _ parse: (Option) -> T?) throws -> T? {
         guard let items = values.removeValue(forKey: key) else { return nil }
         guard items.count == 1 else { throw invalid("Duplicate or conflicting --\(key)") }
         guard let value = parse(items[0]) else { throw invalid("Invalid --\(key)") }
@@ -169,26 +158,20 @@ struct Arguments {
     }
     mutating func take(_ key: String) throws -> String? { try typed(key, { $0 }) }
     mutating func typed<T>(_ key: String, _ parse: (String) -> T?) throws -> T? {
-        try scalar(key) { $0.string.flatMap(parse) }
+        try scalar(key) { if case .text(let text) = $0 { parse(text) } else { nil } }
     }
-    mutating func int(_ key: String) throws -> Int? { try scalar(key, \.integer) }
-    mutating func decimal(_ key: String) throws -> Double? { try scalar(key, \.decimal) }
-    mutating func bool(_ key: String) throws -> Bool? { try scalar(key) { if case .bool(let value) = $0 { value } else { nil } } }
+    mutating func int(_ key: String) throws -> Int? { try typed(key, Int.init) }
+    mutating func decimal(_ key: String) throws -> Double? { try typed(key, Double.init) }
+    mutating func bool(_ key: String) throws -> Bool? { try scalar(key) { if case .flag(let value) = $0 { value } else { nil } } }
     mutating func require(_ key: String) throws -> String {
         guard let value = try take(key) else { throw invalid("--\(key) is required") }
         try Validation.name(value)
         return value
     }
-    mutating func version() throws -> String? {
-        guard let value = try take("expect-version") else { return nil }
-        guard !value.isEmpty else { throw invalid("--expect-version must not be empty") }
-        return value
-    }
     mutating func many(_ key: String) throws -> [String] {
-        try (values.removeValue(forKey: key) ?? []).flatMap { item in
-            if case .strings(let strings) = item, !strings.isEmpty, !strings.contains("") { return strings }
-            if let text = item.string, !text.isEmpty { return [text] }
-            throw invalid("Expected non-empty text in --\(key)")
+        try (values.removeValue(forKey: key) ?? []).map { item in
+            guard case .text(let text) = item, !text.isEmpty else { throw invalid("Expected non-empty text in --\(key)") }
+            return text
         }
     }
     mutating func csv(_ key: String) throws -> [String] {
@@ -197,11 +180,7 @@ struct Arguments {
         return parts
     }
     mutating func csvIntegers(_ key: String) throws -> [Int] {
-        if let items = values[key], items.count == 1, case .ints(let ints) = items[0], !ints.isEmpty {
-            values.removeValue(forKey: key)
-            return ints
-        }
-        return try csv(key).map {
+        try csv(key).map {
             guard let n = Int($0) else { throw invalid("Invalid --\(key): \($0)") }
             return n
         }

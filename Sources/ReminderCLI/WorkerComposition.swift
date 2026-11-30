@@ -20,8 +20,8 @@ struct WorkerComposition {
             var diagnostic = diagnose(false)
             diagnostic.error = failure
             return .diagnostics(diagnostic)
-        case .operations(let commands, let batch, let display):
-            var itemMutated = false, items: [BatchItemResult] = []
+        case .operations(let commands, let display):
+            var itemMutated = false, items: [OperationItemResult] = []
             let engineBackend = backend()
             let engine = Operations(backend: engineBackend, journalURL: journalURL) {
                 itemMutated = true
@@ -29,11 +29,11 @@ struct WorkerComposition {
             }
             for (index, command) in commands.enumerated() {
                 itemMutated = false
-                let item = BatchItemResult(index: index, execution: engine.execute(command), mutated: itemMutated)
+                let item = OperationItemResult(index: index, execution: engine.execute(command), mutated: itemMutated)
                 items.append(item)
                 if item.status != .ok { break }
             }
-            return .operations(items: items, totalCount: commands.count, batchMode: batch,
+            return .operations(items: items, totalCount: commands.count,
                                display: display ? Self.displayDirectory(for: items, backend: engineBackend) : nil)
         }
     }
@@ -52,7 +52,7 @@ enum BuildIdentity {
 
 extension WorkerComposition {
     /// Best-effort names for plain text; lookup failures never change a command's outcome.
-    static func displayDirectory(for items: [BatchItemResult], backend: any ReminderBackend) -> DisplayDirectory? {
+    static func displayDirectory(for items: [OperationItemResult], backend: any ReminderBackend) -> DisplayDirectory? {
         var records: [Reminder] = [], resultLists: [ReminderList] = [], resultSections: [Section] = []
         var historyListIDs: [String] = []
         for item in items where item.status == .ok {

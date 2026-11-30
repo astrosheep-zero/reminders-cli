@@ -117,9 +117,10 @@ struct ReminderNativeTests {
         let first = try Translation.reminder(raw)
         #expect(first.images[0].byteCount == 3)
         raw["images"] = [["id": id, "fileName": "x.png", "type": "public.png", "size": 4]]
-        #expect(try first.version() != Translation.reminder(raw).version())
+        let updated = try Translation.reminder(raw)
+        #expect(first.canonicalSnapshot() != updated.canonicalSnapshot())
     }
-    @Test func timestampsSurviveTranslationWithoutChangingVersionOrEditableFields() throws {
+    @Test func timestampsSurviveTranslationWithoutChangingCanonicalSnapshotOrEditableFields() throws {
         let plain = try Translation.reminder(fixture())
         #expect(plain.creationDate == nil); #expect(plain.lastModifiedDate == nil); #expect(plain.completionDate == nil)
         var raw = fixture()
@@ -130,7 +131,7 @@ struct ReminderNativeTests {
         #expect(item.creationDate == Date(timeIntervalSince1970: 0))
         #expect(item.lastModifiedDate == Date(timeIntervalSince1970: 60))
         #expect(item.completionDate == Date(timeIntervalSince1970: 120))
-        #expect(try item.version() == plain.version())
+        #expect(item.canonicalSnapshot() == plain.canonicalSnapshot())
         #expect(try JSONDecoder().decode(Reminder.self, from: JSONEncoder().encode(item)) == item)
         #expect(try JSONDecoder().decode(Reminder.self, from: JSONEncoder().encode(plain)) == plain)
     }
@@ -187,7 +188,7 @@ struct ReminderNativeTests {
             failure(.invalidInput) { try backend.checkSupport(for: .smartList(.create(SmartListDraft(name: "Invalid", filters: filters)))) }
         }
         var patch = ReminderPatch(); patch.title = .set("new")
-        try backend.checkSupport(for: .update(id: id, version: "offline", patch: patch))
+        try backend.checkSupport(for: .update(id: id, patch: patch))
         #expect(!opened)
     }
     @Test func smartAppearancePreflightUsesMetadataWithoutOpeningStore() throws {

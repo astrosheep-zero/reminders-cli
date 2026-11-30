@@ -5,7 +5,7 @@ import ReminderCore
 
 struct ParserTests {
     private func operations(_ args: [String]) throws -> [Command] {
-        guard case .worker(.operations(let commands, batchMode: false, _)) = try CLIParser.parse(args).request else {
+        guard case .worker(.operations(let commands, _)) = try CLIParser.parse(args).request else {
             throw invalid("Expected CLI operations")
         }
         return commands
@@ -41,7 +41,7 @@ struct ParserTests {
         #expect(commands == [.create(expected), .create(second)])
     }
 
-    @Test func sparseEditAndOptionalVersions() throws {
+    @Test func sparseEdit() throws {
         var patch = ReminderPatch()
         patch.title = .set("New")
         patch.notes = .clear
@@ -52,16 +52,16 @@ struct ParserTests {
         patch.completed = .set(false)
         patch.removeImageIDs = ["A,B", "C"]
         #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alert,repeat,tag", "--car=out", "--no-completed",
-            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", version: nil, patch: patch)])
+            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", patch: patch)])
         #expect(try operations(["edit", "id", "--title=New", "--clear=notes,alerts,recurrence,tags", "--car=out", "--no-completed",
-            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", version: nil, patch: patch)])
-        #expect(try operations(["done", "a", "b"]) == [.complete(id: "a", version: nil, completed: true), .complete(id: "b", version: nil, completed: true)])
-        #expect(try operations(["undo", "a", "--expect-version=latest"]) == [.complete(id: "a", version: "latest", completed: false)])
-        #expect(try operations(["delete", "a", "b"]) == [.delete(id: "a", version: nil), .delete(id: "b", version: nil)])
+            "--remove-image=A,B", "--remove-image", "C"]) == [.update(id: "id", patch: patch)])
+        #expect(try operations(["done", "a", "b"]) == [.complete(id: "a", completed: true), .complete(id: "b", completed: true)])
+        #expect(try operations(["undo", "a"]) == [.complete(id: "a", completed: false)])
+        #expect(try operations(["delete", "a", "b"]) == [.delete(id: "a"), .delete(id: "b")])
         #expect(try operations(["restore", "a", "b", "--list", "Work"]) == [.restore(id: "a", list: "Work"), .restore(id: "b", list: "Work")])
         let literal = try CLIParser.parse(["show", "--", "--help", "--json", "-x"])
         #expect(!literal.json)
-        #expect(literal.request == .worker(.operations([.show("--help"), .show("--json"), .show("-x")], batchMode: false, display: true)))
+        #expect(literal.request == .worker(.operations([.show("--help"), .show("--json"), .show("-x")], display: true)))
     }
 
     @Test func findFiltersAndContainers() throws {
@@ -147,9 +147,9 @@ struct ParserTests {
         #expect(try operations(["lists edit", "Work", "--sort=title", "--no-reverse"]) == [.list(.update("Work", patch, clear: []))])
     }
 
-    @Test func edgePositionsParseForEveryContainerAndBatch() throws {
+    @Test func edgePositionsParseForEveryContainerAndReminderCommand() throws {
         func patch(_ args: [String]) throws -> ReminderPatch {
-            guard case .update(_, _, let patch) = try operations(args).first else { throw invalid("Expected update") }
+            guard case .update(_, let patch) = try operations(args).first else { throw invalid("Expected update") }
             return patch
         }
         for (flag, position): (String, Position) in [("--first", .first), ("--last", .last), ("--before=B", .before("B")), ("--after=B", .after("B"))] {
@@ -165,51 +165,13 @@ struct ParserTests {
             [.section(.create(list: "L", name: "Later", position: .first))])
         #expect(try operations(["sections", "edit", "S", "--list=L", "--last"]) ==
             [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .last)))])
-        // Batch objects use the same switch keys.
-        let batch = try CLIParser.batchCommands(Data(#"[{"op":"add","title":"X","first":true},{"op":"lists edit","id":"Work","last":true}]"#.utf8))
-        #expect(batch == [.create(try expected.draft(title: "X")), .list(.update("Work", listPatch))])
     }
 
-    @Test func batchFileAndStdinUseTheSameCommands() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-batch-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try Data(#"[{"op":"add","title":"Trip","due":"2030-03-04","tags":["a","b"]},{"op":"done","id":"--literal"},{"op":"find","text":"Trip","flagged":false,"limit":7},{"op":"sections edit","id":"S","list":"L","before":"N"}]"#.utf8).write(to: url)
-        let invocation = try CLIParser.parse(["batch", "--file=\(url.path)", "--json"])
-        #expect(invocation.json)
-        let expected = try operations(["add", "Trip", "--due=2030-03-04", "--tags=a,b"]) + operations(["done", "--", "--literal"])
-            + operations(["find", "Trip", "--no-flagged", "--limit=7"]) + operations(["sections", "edit", "S", "--list=L", "--before=N"])
-        #expect(invocation.request == .worker(.operations(expected, batchMode: true, display: false)))
-        let stdin = try FileHandle(forReadingFrom: url)
-        defer { try? stdin.close() }
-        #expect(try CLIParser.parse(["batch", "--json"], stdin: stdin).request == invocation.request)
-        try Data(#"[{"op":"done","id":"A"},{"op":"add","title":"B","due":"2030-03-04Z"}]"#.utf8).write(to: url)
-        #expect(throws: Failure.self) { try CLIParser.parse(["batch", "--file", url.path]) }
-    }
-
-    @Test func batchNegativesTypedValuesAndPositionalTags() throws {
-        let input = #"""
-        [{"op":"find","no-completed":true,"no-due":true,"no-flagged":true,"no-urgent":true,"no-repeating":true,"no-location":true,"limit":4},
-         {"op":"groups edit","id":"Old","name":"New"},{"op":"tags edit","tag":"old","name":"new"},{"op":"tags delete","id":"other","yes":true},
-         {"op":"lists add","name":"Unpinned","no-pinned":true},
-         {"op":"smart-lists add","name":"Comma","list":["Inbox, Today","Other"],"has-due":false},
-         {"op":"add","title":"Recurring","due":"2030-01-01","repeat":"yearly","months":[1,12],"month-days":[-1],"place":"Station","lat":31.2,"lon":-120}]
-        """#
-        let expected = try operations(["find", "--no-completed", "--no-due", "--no-flagged", "--no-urgent", "--no-repeating", "--no-location", "--limit=4"])
-            + operations(["groups", "edit", "Old", "--name=New"]) + operations(["tags", "edit", "old", "--name=new"])
-            + operations(["tags", "delete", "other", "--yes"]) + operations(["lists", "add", "Unpinned", "--no-pinned"])
-            + operations(["smart-lists", "add", "Comma", "--list=Inbox, Today", "--list=Other", "--no-due"])
-            + operations(["add", "Recurring", "--due=2030-01-01", "--repeat=yearly", "--months=1,12", "--month-days=-1", "--place=Station", "--lat=31.2", "--lon=-120"])
-        #expect(try CLIParser.batchCommands(Data(input.utf8)) == expected)
-    }
-
-    @Test(arguments: [#"{"op":"find","completed":false,"no-completed":true}"#,
-        #"{"op":"find","no-due":false}"#, #"{"op":"find","no-location":true,"has-location":false}"#,
-        #"{"op":"find","completed":true,"complet\u0065d":false}"#,
-        #"{"op":"find","flagged":0}"#, #"{"op":"find","limit":true}"#, #"{"op":"find","priority":["high"]}"#,
-        #"{"op":"find","text":null}"#, #"{"op":"find","text":{"value":"x"}}"#, #"{"op":"add","title":"X","first":false}"#,
-        #"{"op":"add","title":"X","first":true,"last":true}"#])
-    func batchRejectsInvalidShapesAndSwitches(_ object: String) {
-        #expect(throws: Failure.self) { try CLIParser.batchCommands(Data("[\(object)]".utf8)) }
+    @Test func removedConstructsAreUnknownCommandsAndOptions() throws {
+        for args in [["batch", "--json"], ["batch", "--file", "ops.json"], ["done", "A", "--expect-version=token"],
+                     ["edit", "A", "--expect-version", "token"], ["delete", "A", "--expect-version="]] {
+            #expect(throws: Failure.self) { try CLIParser.parse(args) }
+        }
     }
 
     @Test func imageReadsOnlyBoundedRegularFilesAndInfersType() throws {
@@ -222,8 +184,6 @@ struct ParserTests {
         try png.write(to: magic)
         let commands = try operations(["add", "Pictures", "--image=\(jpeg.path)", "--image", magic.path])
         guard case .create(let draft) = commands.first else { Issue.record("Expected draft"); return }
-        let batch = try JSONSerialization.data(withJSONObject: [["op": "add", "title": "Pictures", "image": [jpeg.path, magic.path]]])
-        #expect(try CLIParser.batchCommands(batch) == commands)
         #expect(draft.images.map(\.fileName) == ["one,two.jpeg", "no-extension"])
         #expect(draft.images.map(\.contentType) == ["image/jpeg", "image/png"])
         #expect(draft.images[1].bytes == png)
@@ -234,7 +194,7 @@ struct ParserTests {
         #expect(throws: Failure.self) { try operations(["add", "X", "--image=\(jpeg.path)"]) }
         let invocation = try CLIParser.parse(["image", "R", "I", "--out=\(jpeg.path)"])
         #expect(invocation.imageOut == jpeg.path)
-        #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], batchMode: false, display: true)))
+        #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], display: true)))
     }
     @Test func structuralFindFlagsAndSubtaskShowParse() throws {
         guard case .find(let query) = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane",
@@ -254,23 +214,16 @@ struct ParserTests {
         #expect(try operations(["show", "A"]) == [.show("A")])
         #expect(try operations(["show", "A", "B"]) == [.show("A"), .show("B")])
     }
-    @Test func batchStructuralFiltersAndSubtaskShow() throws {
-        let input = #"[{"op":"find","section":"Today","assignee":["me","Doe, Jane"],"top-level":true,"has-children":true,"sort":"title","reverse":true},{"op":"show","id":"R","include-subtasks":true}]"#
-        let expected = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane", "--top-level",
-            "--has-children", "--sort=title", "--reverse"]) + operations(["show", "R", "--include-subtasks"])
-        #expect(try CLIParser.batchCommands(Data(input.utf8)) == expected)
-    }
-
     @Test func multiTargetEditSharesOnePatchAndGuardsSingleTargetOptions() throws {
         var patch = ReminderPatch()
         patch.notes = .set("note")
         patch.addTags = ["work", "urgent"]
         patch.removeTags = ["old"]
         let commands = try operations(["edit", "A", "B", "--notes=note", "--add-tag=work", "--add-tags=urgent", "--remove-tag=old"])
-        #expect(commands == [.update(id: "A", version: nil, patch: patch), .update(id: "B", version: nil, patch: patch)])
+        #expect(commands == [.update(id: "A", patch: patch), .update(id: "B", patch: patch)])
         var single = ReminderPatch()
         single.flagged = .set(true)
-        #expect(try operations(["edit", "A", "--flagged"]) == [.update(id: "A", version: nil, patch: single)])
+        #expect(try operations(["edit", "A", "--flagged"]) == [.update(id: "A", patch: single)])
     }
     @Test(arguments: [
         ["edit"], ["edit", "A", "B", "--expect-version=token"], ["edit", "A", "B", "--first"],
@@ -280,13 +233,14 @@ struct ParserTests {
     ]) func invalidEditTargetsAndTagDeltas(_ args: [String]) {
         #expect(throws: Failure.self) { try CLIParser.parse(args) }
     }
-    @Test func batchTagDeltasAndDailyFilters() throws {
-        let input = #"[{"op":"edit","id":"A","add-tag":"work","remove-tag":["old","stale"]},{"op":"find","today":true},{"op":"find","overdue":true},{"op":"find","today":true,"overdue":true,"sort":"completed","reverse":true}]"#
+    @Test func tagDeltasAndDailyFilters() throws {
         var delta = ReminderPatch(); delta.addTags = ["work"]; delta.removeTags = ["old", "stale"]
+        #expect(try operations(["edit", "A", "--add-tag=work", "--remove-tag=old", "--remove-tag=stale"]) == [.update(id: "A", patch: delta)])
         var today = ReminderQuery(); today.today = true
+        #expect(try operations(["find", "--today"]) == [.find(today)])
         var overdue = ReminderQuery(); overdue.overdue = true
+        #expect(try operations(["find", "--overdue"]) == [.find(overdue)])
         var union = ReminderQuery(); union.today = true; union.overdue = true; union.sort = .completed; union.reverse = true
-        #expect(try CLIParser.batchCommands(Data(input.utf8)) ==
-            [.update(id: "A", version: nil, patch: delta), .find(today), .find(overdue), .find(union)])
+        #expect(try operations(["find", "--today", "--overdue", "--sort=completed", "--reverse"]) == [.find(union)])
     }
 }

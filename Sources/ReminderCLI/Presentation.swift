@@ -41,20 +41,15 @@ struct OutputEnvelope: Codable {
 // Encode editable fields and record metadata into the same JSON object.
 struct ReminderRow: Codable, Sendable, Equatable {
     let reminder: Reminder
-    let version: String
-    private enum Key: String, CodingKey { case id, images, childIDs, creationDate, lastModifiedDate, completionDate, version }
+    private enum Key: String, CodingKey { case id, images, childIDs, creationDate, lastModifiedDate, completionDate }
 
-    init(_ reminder: Reminder) throws {
-        self.reminder = reminder
-        version = try reminder.version()
-    }
+    init(_ reminder: Reminder) { self.reminder = reminder }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         reminder = try Reminder(id: c.decode(String.self, forKey: .id), fields: ReminderFields(from: decoder),
             images: c.decode([ImageAttachment].self, forKey: .images), childIDs: c.decode([String].self, forKey: .childIDs),
             creationDate: c.decodeIfPresent(Date.self, forKey: .creationDate), lastModifiedDate: c.decodeIfPresent(Date.self, forKey: .lastModifiedDate),
             completionDate: c.decodeIfPresent(Date.self, forKey: .completionDate))
-        version = try c.decode(String.self, forKey: .version)
     }
     func encode(to encoder: Encoder) throws {
         try reminder.fields.encode(to: encoder)
@@ -65,7 +60,6 @@ struct ReminderRow: Codable, Sendable, Equatable {
         try c.encodeIfPresent(reminder.creationDate, forKey: .creationDate)
         try c.encodeIfPresent(reminder.lastModifiedDate, forKey: .lastModifiedDate)
         try c.encodeIfPresent(reminder.completionDate, forKey: .completionDate)
-        try c.encode(version, forKey: .version)
     }
 }
 
@@ -106,7 +100,7 @@ struct CatalogRow: Codable, Sendable, Equatable {
 
 struct ResultDTO: Codable, Sendable {
     enum Kind: String, Codable {
-        case reminders, mutation, deleted, image, batch, diagnostics, help, version
+        case reminders, mutation, deleted, image, diagnostics, help, version
         case catalog, lists, groups, sections, tags, smartLists, templates
     }
     var kind: Kind
@@ -119,9 +113,6 @@ struct ResultDTO: Codable, Sendable {
     var byteCount: Int? = nil
     var bytes: Data? = nil
     var savedPath: String? = nil
-    var completedCount: Int? = nil
-    var totalCount: Int? = nil
-    var items: [BatchItem<ResultDTO>]? = nil
     var diagnostics: Diagnostics? = nil
     var command: String? = nil
     var help: String? = nil
@@ -140,9 +131,9 @@ extension ResultDTO {
     init(_ value: OperationResult) throws {
         switch value {
         case .reminders(let records):
-            self.init(kind: .reminders, reminders: try records.map(ReminderRow.init))
+            self.init(kind: .reminders, reminders: records.map(ReminderRow.init))
         case .mutation(let receipt):
-            self.init(kind: .mutation, mutation: try MutationRow(affectedIDs: receipt.affectedIDs,
+            self.init(kind: .mutation, mutation: MutationRow(affectedIDs: receipt.affectedIDs,
                 reminders: receipt.reminders.map(ReminderRow.init), lists: receipt.lists.map(ListRow.init), count: receipt.count))
         case .deleted(let history):
             self.init(kind: .deleted, scope: history.scope, entries: history.entries)
@@ -172,7 +163,7 @@ enum Presentation {
             output.result = ResultDTO(kind: .diagnostics, diagnostics: diagnostics)
             output.warnings += diagnostics.notes
             return output
-        case .operations(let items, let total, let batch, let display):
+        case .operations(let items, _, let display):
             let stopped = items.last.flatMap { $0.status == .ok ? nil : $0 }
             let committed = items.filter { $0.status == .ok && $0.mutated }
             var warnings = items.flatMap(warnings(for:))
@@ -181,20 +172,14 @@ enum Presentation {
                 failure?.affectedIDs = unique(committed.flatMap { receipt($0.result).affectedIDs } + failed.affectedIDs)
                 warnings.append("\(committed.count) item(s) committed before stopping.")
             }
-            var result: ResultDTO?
-            if batch {
-                let displayed = try items.map { item in
-                    try BatchItem(index: item.index, status: item.status, result: item.result.map(ResultDTO.init),
-                        error: item.error, warnings: Self.warnings(for: item), mutated: item.mutated)
-                }
-                result = ResultDTO(kind: .batch, completedCount: items.count - (stopped == nil ? 0 : 1), totalCount: total, items: displayed)
-            } else if let stopped { result = try stopped.result.map(ResultDTO.init) }
+            let result: ResultDTO?
+            if let stopped { result = try stopped.result.map(ResultDTO.init) }
             else { result = try merge(items.compactMap(\.result)).map(ResultDTO.init) }
             return OutputEnvelope(status: stopped?.status ?? .ok, result: result, error: failure, warnings: warnings, display: display)
         }
     }
 
-    private static func warnings(for item: BatchItemResult) -> [String] {
+    private static func warnings(for item: OperationItemResult) -> [String] {
         item.status == .unknown && item.warnings.isEmpty ? [OutputEnvelope.caution] : item.warnings
     }
 

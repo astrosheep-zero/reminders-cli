@@ -41,7 +41,7 @@ reminder edit '带充电器' --notes '再带一根备用线'
 
 ## 说明
 
-- 日常命令只需「提醒事项」权限，不需要 root 或「完全磁盘访问权限」。用 `reminder image` 读取附件原图时，需额外给 `Reminder.app` 开启「完全磁盘访问权限」。
+- 日常命令只需「提醒事项」权限，不需要 root 或「完全磁盘访问权限」。用 `reminder image` 读取附件原图时，需额外给 `RemindersBridge.app` 开启「完全磁盘访问权限」。
 - 预编译包使用 ad-hoc 签名（未公证），`brew upgrade` 升级版本后如提示无权限，重新运行一次 `reminder setup` 即可。
 - 需要 Apple silicon 与 macOS 26+（基于系统私有 `ReminderKit` 框架，系统大版本更新可能影响兼容性）。
 

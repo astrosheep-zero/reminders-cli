@@ -6,7 +6,6 @@ enum CLIHelp {
         Read:       find, show, deleted, image, catalog
         Change:     add, edit, done, undo, delete, restore
         Containers: lists, sections, groups, tags, smart-lists, templates
-        Automation: batch [--file <path>] (otherwise reads stdin)
         Access:     setup (may prompt), doctor (never prompts)
 
         Global: --json, -h / --help, -V / --version
@@ -57,29 +56,16 @@ enum CLIHelp {
         """, "milk --priority high --due-from 2030-02-03"),
         "show": ("<id|title>... [--subtasks | --include-subtasks]", "id1 id2 --subtasks --json"),
         "add": ("<title>... [options]\n" + reminderFlags, "'Buy milk' --due 2030-02-03"),
-        "edit": ("<id|title>... [--title <title>] [--expect-version <token>] [--remove-image <id>] [--add-tag/--add-tags <tag>] [--remove-tag/--remove-tags <tag>] [--clear <fields>] [options]\n" + reminderFlags
+        "edit": ("<id|title>... [--title <title>] [--remove-image <id>] [--add-tag/--add-tags <tag>] [--remove-tag/--remove-tags <tag>] [--clear <fields>] [options]\n" + reminderFlags
             + "\nClear: notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee (aliases: recurrence,alerts,tags)\n"
             + "Tag deltas keep untouched tags and cannot combine with --tag/--clear tag.\n"
-            + "--expect-version, --remove-image and ordering flags require one target.\n"
+            + "--remove-image and ordering flags require one target.\n"
             + "--clear due also clears omitted repeat/alert/urgent; date-only --due clears omitted urgent.", "id1 id2 --add-tag errands --remove-tags old"),
-        "done": ("<id|title>... [--expect-version <token>]", "id1 id2"),
-        "undo": ("<id|title>... [--expect-version <token>]", "id"),
-        "delete": ("<id|title>... [--expect-version <token>]", "id --expect-version TOKEN"),
+        "done": ("<id|title>...", "id1 id2"),
+        "undo": ("<id|title>...", "id"),
+        "delete": ("<id|title>...", "id"),
         "deleted": ("", "--json"), "restore": ("<id>... [--list <list>]", "id --list Inbox"),
         "image": ("<id|title> <image-id> [--out <path>]\n  Requires --out or --json.", "id image-id --out photo.jpg"),
-        "batch": ("""
-        [--file <path>]
-          Read a UTF-8 JSON array from file or stdin; execute in order, stopping at the first failure. Use an "op" string and positional keys:
-            add: "title"; lists/sections/groups/smart-lists/templates add: "name"
-            tags edit/delete: "tag" (or "id" if tag is absent); image: "id" and "image-id"
-            find/deleted/catalog/lists/sections/groups/tags/smart-lists/templates: none
-            all other target commands: "id"
-            position options are "first"/"last" (booleans) or "before"/"after" (neighbor text)
-          Other keys are CLI flags without --, with string or numeric values and arrays for multi-value options.
-          No nulls or nested objects. Boolean switches use true/false; no-completed, no-due, no-location, no-flagged, no-urgent, no-pinned, no-repeating use true.
-          A batch containing image requires --json; output is base64, without --out.
-          Example input: [{"op":"add","title":"Buy milk"},{"op":"find","no-completed":true}]
-        """, "--file changes.json --json"),
         "catalog": ("", "--json"), "setup": ("", ""), "doctor": ("", "--json"), "version": ("", "--json"),
         "lists": ("[add | edit | clear-completed | delete]", ""),
         "lists add": ("<name> " + listFlags, "Work --color blue"),

@@ -4,7 +4,7 @@ extension OutputEnvelope {
     func text() throws -> String {
         var lines = error.map { ["\(status.rawValue): \($0.code.rawValue): \($0.message)"] } ?? []
         if let ids = error?.affectedIDs, !ids.isEmpty { lines.append("affectedIDs: " + ids.joined(separator: ", ")) }
-        if let result, error == nil || result.kind == .batch { lines += try result.render(display) }
+        if let result, error == nil { lines += try result.render(display) }
         lines += warnings.map { "warning: \($0)" }
         return (lines.isEmpty ? ["ok"] : lines).joined(separator: "\n") + "\n"
     }
@@ -42,10 +42,6 @@ private extension ResultDTO {
             return ["authorization: \(d.authorization)", "sandbox: \(d.sandbox)", "buildID: \(d.buildID)"] + checks.map { name, check in
                 "\(name): \(check.status.rawValue) — \(check.message)" + (check.error.map { " (\($0.code.rawValue): \($0.message))" } ?? "")
             } + ["declared capabilities: \(d.capabilities.count) entries; use --json for details"]
-        case .batch:
-            return try ["Batch: \(completedCount ?? 0)/\(totalCount ?? 0) succeeded."] + (items ?? []).flatMap { item in
-                try ["[\(item.index)] \(item.status.rawValue)"] + (item.result?.render(display).map { "  " + $0 } ?? [])
-            }
         }
     }
     func rows(_ values: [String]?) -> [String] { values.flatMap { $0.isEmpty ? nil : $0 } ?? ["No records."] }
@@ -69,7 +65,7 @@ private extension ResultDTO {
             fields.priority == .none ? nil : "!\(fields.priority.rawValue)",
             fields.flagged ? "[flagged]" : nil, fields.urgent ? "[urgent]" : nil,
             fields.tags.isEmpty ? nil : fields.tags.map { "#" + $0 }.joined(separator: ","),
-            "list=\(label(fields.listID, display?.lists))", "version=\(row.version)"].compactMap { $0 }.joined(separator: "  ")
+            "list=\(label(fields.listID, display?.lists))"].compactMap { $0 }.joined(separator: "  ")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func render(_ value: (any Encodable)?) throws -> String? {

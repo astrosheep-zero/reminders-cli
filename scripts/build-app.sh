@@ -23,7 +23,7 @@ bin_dir="$(swift build -c release "${build_args[@]+"${build_args[@]}"}" --show-b
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/.package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Reminder.app"
+app="$stage/RemindersBridge.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin_dir/reminder" "$app/Contents/MacOS/reminder"
 cp Resources/Info.plist "$app/Contents/Info.plist"
@@ -48,23 +48,23 @@ codesign --force --sign "$identity" --options runtime \
 plutil -lint "$app/Contents/Info.plist"
 codesign --verify --strict "$app"
 # Replace local build output only. No Applications/PATH/keychain/TCC changes.
-if [[ -e dist/Reminder.app ]]; then
-    [[ -d dist/Reminder.app && ! -L dist/Reminder.app ]] || {
-        echo 'Refusing unexpected dist/Reminder.app file or symlink.' >&2; exit 1;
+if [[ -e dist/RemindersBridge.app ]]; then
+    [[ -d dist/RemindersBridge.app && ! -L dist/RemindersBridge.app ]] || {
+        echo 'Refusing unexpected dist/RemindersBridge.app file or symlink.' >&2; exit 1;
     }
-    rm -rf dist/Reminder.app
+    rm -rf dist/RemindersBridge.app
 fi
-mv "$app" dist/Reminder.app
+mv "$app" dist/RemindersBridge.app
 cat > dist/reminder <<'WRAPPER'
 #!/bin/sh
 set -eu
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-exec "$here/Reminder.app/Contents/MacOS/reminder" "$@"
+exec "$here/RemindersBridge.app/Contents/MacOS/reminder" "$@"
 WRAPPER
 chmod 755 dist/reminder
 if [[ -n "$archive" ]]; then
     mkdir -p "$(dirname "$archive")"
-    COPYFILE_DISABLE=1 tar -czf "$archive" -C dist Reminder.app reminder
-    printf 'Archived dist/Reminder.app and dist/reminder to %s.\n' "$archive"
+    COPYFILE_DISABLE=1 tar -czf "$archive" -C dist RemindersBridge.app reminder
+    printf 'Archived dist/RemindersBridge.app and dist/reminder to %s.\n' "$archive"
 fi
-printf 'Built dist/Reminder.app and dist/reminder (buildID %s). Not installed.\n' "$build_id"
+printf 'Built dist/RemindersBridge.app and dist/reminder (buildID %s). Not installed.\n' "$build_id"

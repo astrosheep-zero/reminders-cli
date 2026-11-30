@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 public enum Change<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
     case absent, set(Value), clear
@@ -279,8 +278,8 @@ public struct Reminder: Codable, Sendable, Equatable {
         self.lastModifiedDate = lastModifiedDate
         self.completionDate = completionDate
     }
-    /// SHA-256 of sorted-key JSON. Set-like collections are canonicalized; semantic order is preserved.
-    public func version() throws -> String {
+    /// Read-only metadata and set-like ordering are ignored; semantic order is preserved.
+    package func canonicalSnapshot() -> Reminder {
         var canonical = self
         canonical.creationDate = nil; canonical.lastModifiedDate = nil; canonical.completionDate = nil
         canonical.id = id.lowercased(); canonical.fields.listID = fields.listID.lowercased()
@@ -297,8 +296,7 @@ public struct Reminder: Codable, Sendable, Equatable {
         canonical.fields.position = fields.position.map { pos in pos.neighborID.map { pos.relative(to: $0.lowercased()) } ?? pos }
         canonical.images = images.map { image in var copy = image; copy.id = image.id.lowercased(); return copy }
             .sorted { ($0.id, $0.fileName, $0.contentType, $0.byteCount) < ($1.id, $1.fileName, $1.contentType, $1.byteCount) }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return SHA256.hash(data: try encoder.encode(canonical)).map { String(format: "%02x", $0) }.joined()
+        return canonical
     }
 }
 public struct ReminderPatch: Codable, Sendable, Equatable {

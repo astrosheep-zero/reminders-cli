@@ -59,8 +59,7 @@ struct DoctorAndTextTests {
     @Test func multilineHelpKeepsGlobalFlagOnUsageAndExplainsNewArguments() throws {
         for (topic, flags) in ["find": ["--priority", "--due", "--due-from", "--due-before"],
             "smart-lists add": ["--tag-match", "--due-past", "--no-location", "--list"],
-            "smart-lists edit": ["--clear", "color,icon,tag,date,priority,flagged,list,location"],
-            "batch": [#""title""#, #""tag""#, #""image-id""#, "no-location", "no-repeating"]] {
+            "smart-lists edit": ["--clear", "color,icon,tag,date,priority,flagged,list,location"]] {
             let text = try CLIHelp.text(topic)
             #expect(text.split(separator: "\n").first?.hasSuffix("[--json]") == true)
             #expect(flags.allSatisfy { text.contains($0) })
@@ -78,8 +77,7 @@ struct DoctorAndTextTests {
             childIDs: ["C"], creationDate: Date(timeIntervalSince1970: 0))
         let output = try OutputEnvelope(result: ResultDTO(.reminders([item])))
         let text = try output.text()
-        #expect(text.hasPrefix("R  [x] Buy milk  due=2030-02-03  start=2030-02-02T09:30:00  !high  [flagged]  [urgent]  #food,#home  list=L  version="))
-        #expect(text.contains(try item.version()))
+        #expect(text.hasPrefix("R  [x] Buy milk  due=2030-02-03  start=2030-02-02T09:30:00  !high  [flagged]  [urgent]  #food,#home  list=L\n"))
         for detail in ["notes: Remember oat\n    Check dates", "url: https://example.test", "recurrence:", "alerts: 3 hours before",
                        "location:", "contact:", "parentID: P", "sectionID: S", "assigneeID: A", "images:", "childIDs: C"] {
             #expect(text.contains("\n  " + detail))
@@ -96,7 +94,6 @@ struct DoctorAndTextTests {
         let recurrence = try #require(row["recurrence"] as? [String: Any])
         let end = try #require(recurrence["end"] as? [String: String])
         #expect(end == ["kind": "until", "value": "2030-03-03"])
-        #expect(row["version"] as? String == (try item.version()))
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(OutputEnvelope.self, from: output.json())
@@ -127,7 +124,6 @@ struct DoctorAndTextTests {
                 let reminder = try #require((projected["reminders"] as? [[String: Any]])?.first)
                 #expect(projected["count"] as? Int == 2)
                 #expect(reminder["title"] as? String == "Task" && reminder["fields"] == nil)
-                #expect(reminder["version"] as? String == (try item.version()))
             }
         }
     }
@@ -156,11 +152,11 @@ struct DoctorAndTextTests {
         let item = Reminder(id: "R", fields: ReminderFields(title: "Task", listID: "L"))
         let twin = Reminder(id: "r", fields: ReminderFields(title: "Task", listID: "L"))
         let child = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L", parentID: "R"))
-        let items: [BatchItemResult] = [
-            BatchItem(index: 0, status: .ok, result: .reminders([item]), error: nil, warnings: [], mutated: false),
-            BatchItem(index: 1, status: .ok, result: .reminders([twin, child]), error: nil, warnings: [], mutated: false)
+        let items: [OperationItemResult] = [
+            OperationItemResult(index: 0, status: .ok, result: .reminders([item]), error: nil, warnings: [], mutated: false),
+            OperationItemResult(index: 1, status: .ok, result: .reminders([twin, child]), error: nil, warnings: [], mutated: false)
         ]
-        let output = try Presentation.output(.operations(items: items, totalCount: 2, batchMode: false, display: nil))
+        let output = try Presentation.output(.operations(items: items, totalCount: 2, display: nil))
         #expect(output.result?.reminders?.map(\.reminder.id) == ["R", "C"])
     }
 

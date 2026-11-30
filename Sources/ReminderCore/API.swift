@@ -29,9 +29,9 @@ public enum Command: Codable, Sendable, Equatable {
     case find(ReminderQuery)
     case show(String, includeSubtasks: Bool = false)
     case create(ReminderDraft)
-    case update(id: String, version: String?, patch: ReminderPatch)
-    case complete(id: String, version: String?, completed: Bool)
-    case delete(id: String, version: String?)
+    case update(id: String, patch: ReminderPatch)
+    case complete(id: String, completed: Bool)
+    case delete(id: String)
     case restore(id: String, list: String?)
     case deleted
     case catalog(CatalogScope, list: String? = nil)

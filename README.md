@@ -41,7 +41,7 @@ reminder edit 'Pack charger' --notes 'Bring a spare cable'
 
 ## Notes
 
-- Ordinary commands need only Reminders access, not root or Full Disk Access. Reading attachment bytes with `reminder image` also needs Full Disk Access for `Reminder.app`.
+- Ordinary commands need only Reminders access, not root or Full Disk Access. Reading attachment bytes with `reminder image` also needs Full Disk Access for `RemindersBridge.app`.
 - Prebuilt Homebrew binaries use ad-hoc signing (not notarized); if an upgrade resets permission, run `reminder setup` again.
 - Requires Apple silicon and macOS 26+ (built on macOS's private `ReminderKit` framework, which may change across OS updates).
 

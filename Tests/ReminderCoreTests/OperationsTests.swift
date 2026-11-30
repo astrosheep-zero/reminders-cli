@@ -176,7 +176,7 @@ struct OperationsTests {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.title = .set("Edited")
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.catalogScopes == [[.lists]])
             backend.catalogScopes = []
             #expect(engine.execute(.catalog(.lists)).status == .ok)
@@ -292,7 +292,7 @@ struct OperationsTests {
             #expect(backend.catalogScopes == [[.lists], [.sections]]); #expect(backend.sectionLists == ["L1"])
             backend.catalogScopes = []; backend.sectionLists = []
             var patch = ReminderPatch(); patch.sectionID = .set("Second")
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.catalogScopes == [[.lists], [.sections]]); #expect(backend.sectionLists == ["L1"])
         }
     }
@@ -420,43 +420,37 @@ struct OperationsTests {
             #expect(backend.mutationCalls == 2)
         }
     }
-    @Test func testStaleVersionAndLastMomentRecheckRejectWithoutMutation() throws {
+    @Test func lastMomentRecheckRejectsWithoutMutation() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.notes = .set("changed")
-            #expect(engine.execute(.update(id: "R1", version: "old", patch: patch)).error?.code == .conflict)
             backend.lookup = { id in
-                if backend.lookupCount == 3 { backend.items[id]?.fields.alerts = [EarlyAlert(before: 5, unit: .minutes)] }
+                if backend.lookupCount == 2 { backend.items[id]?.fields.alerts = [EarlyAlert(before: 5, unit: .minutes)] }
             }
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .conflict)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).error?.code == .conflict)
             #expect(backend.mutationCalls == 0)
         }
     }
-    @Test func optionalVersionsStillRecheckTheSnapshot() throws {
+    @Test func mutationsRecheckTheSnapshotBeforeSaving() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch()
             patch.notes = .set("edited")
-            let commands: [(String?) -> Command] = [
-                { .update(id: "R1", version: $0, patch: patch) },
-                { .complete(id: "R1", version: $0, completed: true) },
-                { .delete(id: "R1", version: $0) },
-            ]
+            let commands: [Command] = [.update(id: "R1", patch: patch), .complete(id: "R1", completed: true), .delete(id: "R1")]
             for command in commands {
-                #expect(engine.execute(command("")).error?.code == .invalidInput)
                 backend.lookupCount = 0
                 backend.lookup = { id in
                     if backend.lookupCount == 2 { backend.items[id]?.fields.title += "!" }
                 }
-                #expect(engine.execute(command(nil)).error?.code == .conflict)
+                #expect(engine.execute(command).error?.code == .conflict)
                 #expect(backend.mutationCalls == 0)
+                backend.lookup = nil
             }
-            backend.lookup = nil
-            #expect(engine.execute(commands[0](nil)).status == .ok)
+            #expect(engine.execute(commands[0]).status == .ok)
             #expect(backend.items["R1"]?.fields.notes == "edited")
-            #expect(engine.execute(commands[1](nil)).status == .ok)
+            #expect(engine.execute(commands[1]).status == .ok)
             #expect(backend.items["R1"]?.fields.completed == true)
-            #expect(engine.execute(commands[2](nil)).status == .ok)
+            #expect(engine.execute(commands[2]).status == .ok)
             #expect(backend.deletedItems["R1"] != nil)
         }
     }
@@ -473,9 +467,9 @@ struct OperationsTests {
             #expect(backend.mutationCalls == 0); #expect(backend.catalogScopes.isEmpty)
         }
     }
-    @Test func testVersionCoversEveryEditableFieldAndImageMetadata() throws {
+    @Test func canonicalSnapshotCoversEveryEditableFieldAndImageMetadata() throws {
         let original = Reminder(id: "R", fields: ReminderFields(title: "T", listID: "L"))
-        let version = try original.version()
+        let snapshot = original.canonicalSnapshot()
         let changes: [(inout Reminder) -> Void] = [
             { $0.fields.title = "N" }, { $0.fields.listID = "M" }, { $0.fields.notes = "n" },
             { $0.fields.due = .date(CalendarDate(2026, 1, 1)) }, { $0.fields.start = .date(CalendarDate(2025, 1, 1)) },
@@ -488,27 +482,27 @@ struct OperationsTests {
             { $0.fields.assigneeID = "M" }, { $0.childIDs = ["C"] },
             { $0.images = [ImageAttachment(id: "I", fileName: "x", contentType: "image/png", byteCount: 2)] }
         ]
-        for change in changes { var item = original; change(&item); #expect(try item.version() != version) }
+        for change in changes { var item = original; change(&item); #expect(item.canonicalSnapshot() != snapshot) }
         let bytes = try JSONEncoder().encode(original)
         let json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         #expect(Set(json.keys) == ["id", "fields", "images", "childIDs"])
         let fields = try #require(json["fields"] as? [String: Any])
         #expect(Set(fields.keys) == ["title", "listID", "alerts", "priority", "flagged", "urgent", "completed", "tags"])
-        #expect(try JSONDecoder().decode(Reminder.self, from: bytes).version() == version)
-        #expect(version.count == 64)
+        let decoded = try JSONDecoder().decode(Reminder.self, from: bytes)
+        #expect(decoded.canonicalSnapshot() == snapshot)
     }
     @Test func testPatchAbsentSetClearAndCompletion() throws {
         try fixture { backend, url in
             backend.items["R1"]!.fields.notes = "old"
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.notes = .clear; patch.flagged = .set(true)
-            let result = engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch))
+            let result = engine.execute(.update(id: "R1", patch: patch))
             #expect(result.status == .ok); #expect(backend.items["R1"]!.fields.notes == nil)
             #expect(backend.items["R1"]!.fields.title == "Task"); #expect(backend.items["R1"]!.fields.flagged)
-            #expect(engine.execute(.complete(id: "R1", version: try backend.items["R1"]!.version(), completed: true)).status == .ok)
+            #expect(engine.execute(.complete(id: "R1", completed: true)).status == .ok)
             #expect(backend.items["R1"]!.fields.completed)
             patch.title = .clear
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).error?.code == .invalidInput)
         }
     }
     @Test func testParentMoveSectionAndNeighborRestrictions() throws {
@@ -516,7 +510,7 @@ struct OperationsTests {
             let engine = Operations(backend: backend, journalURL: url)
             func update(_ change: (inout ReminderPatch) -> Void) throws -> ErrorCode? {
                 var patch = ReminderPatch(); change(&patch)
-                return engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch)).error?.code
+                return engine.execute(.update(id: "R1", patch: patch)).error?.code
             }
             #expect(try update { $0.parentID = .set("R1") } == .invalidInput)
             backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "P", listID: "L2"))
@@ -555,7 +549,7 @@ struct OperationsTests {
             backend.items["R1"]!.fields.position = .after("N")
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.listID = .set("L2")
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             let moved = try #require(backend.items["R1"])
             #expect(moved.fields.listID == "L2")
             #expect(moved.fields.sectionID == nil && moved.fields.assigneeID == nil)
@@ -568,13 +562,13 @@ struct OperationsTests {
             backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L2"))
             backend.items["R1"]!.fields.parentID = "P"
             patch.listID = .set("L1")
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.items["R1"]?.fields.parentID == nil)
             #expect(backend.patches.last?.parentID == .clear)
             // An explicit clear-only container move stays a clean single update.
             backend.items["R1"]!.fields.sectionID = "S1"
             var clear = ReminderPatch(); clear.sectionID = .clear
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: clear)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: clear)).status == .ok)
             #expect(backend.items["R1"]?.fields.sectionID == nil)
         }
     }
@@ -611,7 +605,7 @@ struct OperationsTests {
             backend.items["N3"] = Reminder(id: "N3", fields: ReminderFields(title: "Sibling", listID: "L2", parentID: "P"))
             backend.items["R1"]!.fields.listID = "L1"
             var patch = ReminderPatch(); patch.position = .set(.after("Sibling"))
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.patches.last?.listID == .set("L2"))
             #expect(backend.patches.last?.parentID == .set("P"))
             #expect(backend.patches.last?.position == .set(.after("N3")))
@@ -625,7 +619,7 @@ struct OperationsTests {
             #expect(engine.execute(.create(draft)).status == .ok)
             #expect(backend.items["created"]?.fields.position == .first)
             var patch = ReminderPatch(); patch.position = .set(.last)
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.patches.last?.position == .set(.last))
             // Lists turn an edge into an explicit anchor inside the same group lane.
             var listPatch = ListPatch(); listPatch.position = .first
@@ -661,11 +655,11 @@ struct OperationsTests {
             backend.lookup = { id in
                 if id == "C", backend.lookupCount >= 3 { backend.items["C"]?.fields.title = "Changed child" }
             }
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .conflict)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).error?.code == .conflict)
             #expect(backend.mutationCalls == 0)
             backend.lookup = nil
             backend.lookupCount = 0
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: patch)).status == .ok)
             #expect(backend.patches.last?.listID == .set("L2"))
             #expect(backend.items["C"]?.fields.listID == "L2")
             #expect(backend.mutationCalls == 1)
@@ -720,11 +714,11 @@ struct OperationsTests {
             backend.beforeMutation = { #expect(callbackCalled) }
             let engine = Operations(backend: backend, journalURL: url, onMutation: { callbackCalled = true })
             backend.mutationError = Failure(.backend, "Save failed after start", affectedIDs: ["R1"])
-            let result = engine.execute(.complete(id: "R1", version: try backend.items["R1"]!.version(), completed: true))
+            let result = engine.execute(.complete(id: "R1", completed: true))
             #expect(result.status == .unknown); #expect(result.error?.underlyingCode == .backend)
             #expect(result.error?.affectedIDs == ["R1"]); #expect(backend.mutationCalls == 1)
             let veto = Operations(backend: backend, journalURL: url, onMutation: { throw Failure(.io, "Frame write failed") })
-            #expect(veto.execute(.complete(id: "R1", version: try backend.items["R1"]!.version(), completed: true)).error?.code == .io)
+            #expect(veto.execute(.complete(id: "R1", completed: true)).error?.code == .io)
             #expect(backend.mutationCalls == 1)
         }
     }
@@ -732,8 +726,7 @@ struct OperationsTests {
         try fixture { backend, url in
             try Data("malformed".utf8).write(to: url)
             let engine = Operations(backend: backend, journalURL: url)
-            let version = try backend.items["R1"]!.version()
-            #expect(engine.execute(.delete(id: "R1", version: version)).error?.code == .io)
+            #expect(engine.execute(.delete(id: "R1")).error?.code == .io)
             #expect(backend.deleteCalls.isEmpty)
             try FileManager.default.removeItem(at: url)
             backend.items["R1"]!.childIDs = ["C"]
@@ -744,7 +737,7 @@ struct OperationsTests {
                 #expect(entries.allSatisfy { $0.state == .pending })
                 #expect(entries[1].parentID == "R1"); #expect(entries[0].listID == "L1")
             }
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+            #expect(engine.execute(.delete(id: "R1")).status == .ok)
             #expect(backend.deleteCalls == [["R1", "C"]])
             #expect(try DeletionJournal(url: url).read().allSatisfy { $0.state == .confirmed })
         }
@@ -753,7 +746,7 @@ struct OperationsTests {
         try fixture { backend, url in
             backend.mutationError = Failure(.backend, "Interrupted")
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .unknown)
+            #expect(engine.execute(.delete(id: "R1")).status == .unknown)
             let journal = DeletionJournal(url: url)
             #expect(try journal.read().map(\.state) == [.pending])
             let bytes = try Data(contentsOf: url)
@@ -775,7 +768,7 @@ struct OperationsTests {
             backend.items["R1"]!.childIDs = ["C"]
             backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+            #expect(engine.execute(.delete(id: "R1")).status == .ok)
             let result = engine.execute(.restore(id: "r1", list: nil))
             #expect(result.status == .ok)
             guard case .mutation(let mutation) = result.result else {
@@ -814,7 +807,7 @@ struct OperationsTests {
             backend.items["R1"]!.childIDs = ["C"]
             backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "C", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+            #expect(engine.execute(.delete(id: "R1")).status == .ok)
             let before = try Data(contentsOf: url)
             backend.hideRestoredChild = true
             let result = engine.execute(.restore(id: "R1", list: nil))
@@ -971,7 +964,7 @@ struct OperationsTests {
                         parentID: scenario == "nested" ? "TOP" : nil))
                 }
                 let engine = Operations(backend: backend, journalURL: url)
-                #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+                #expect(engine.execute(.delete(id: "R1")).status == .ok)
                 let before = try Data(contentsOf: url)
                 var parentReads = 0
                 backend.lookup = { if $0 == "P" { parentReads += 1 } }
@@ -996,7 +989,7 @@ struct OperationsTests {
                 backend.items["R1"]!.fields.parentID = "P"
                 backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L1"))
                 let engine = Operations(backend: backend, journalURL: url)
-                #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+                #expect(engine.execute(.delete(id: "R1")).status == .ok)
                 let before = try Data(contentsOf: url)
                 backend.beforeMutation = {
                     if scenario == "missing" { backend.items.removeValue(forKey: "P") }
@@ -1016,20 +1009,20 @@ struct OperationsTests {
         item.fields.contact = ContactAlert(phones: ["2", "1"], emails: ["b@x", "a@x"])
         item.fields.alerts = [EarlyAlert(before: 1, unit: .days), EarlyAlert(before: 5, unit: .minutes)]
         item.fields.recurrence = Recurrence(frequency: .yearly, weekdays: [RecurrenceDay(.monday), RecurrenceDay(.friday)], monthDays: [2, 1], months: [12, 1])
-        let version = try item.version()
+        let snapshot = item.canonicalSnapshot()
         item.childIDs.reverse(); item.fields.tags.reverse(); item.fields.contact!.phones.reverse()
         item.fields.contact!.emails.reverse(); item.fields.alerts.reverse(); item.fields.recurrence!.weekdays.reverse()
         item.fields.recurrence!.months.reverse(); item.fields.recurrence!.monthDays.reverse()
-        #expect(try item.version() == version)
+        #expect(item.canonicalSnapshot() == snapshot)
         try fixture { backend, url in
             let sparse = try JSONDecoder().decode(ReminderPatch.self, from: Data("{\"flagged\":{\"set\":{\"_0\":true}}}".utf8))
             #expect(sparse.notes == .absent); #expect(sparse.flagged == .set(true))
             #expect(throws: (any Error).self) { try JSONDecoder().decode(ReminderPatch.self, from: Data("{\"notes\":null}".utf8)) }
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: sparse)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: sparse)).status == .ok)
             #expect(backend.patches == [sparse])
             #expect(backend.patches[0].recurrence == .absent); #expect(backend.patches[0].position == .absent)
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: sparse)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: sparse)).status == .ok)
             #expect(backend.patches.last?.flagged == .set(true)) // set-to-same remains explicit intent
         }
     }
@@ -1038,7 +1031,7 @@ struct OperationsTests {
             backend.items["R1"]!.childIDs = ["C"]
             backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).status == .ok)
+            #expect(engine.execute(.delete(id: "R1")).status == .ok)
             let original = try Data(contentsOf: url); backend.detachRestoredChild = true
             let result = engine.execute(.restore(id: "R1", list: nil))
             #expect(result.status == .unknown); #expect(result.error?.underlyingCode == .conflict)
@@ -1052,11 +1045,11 @@ struct OperationsTests {
             try DeletionJournal(url: url).transaction { $0 = [] }
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version())).error?.code == .io)
+            #expect(engine.execute(.delete(id: "R1")).error?.code == .io)
             #expect(backend.deleteCalls.isEmpty)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             backend.beforeMutation = { try! FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path) }
-            let result = engine.execute(.delete(id: "R1", version: try backend.items["R1"]!.version()))
+            let result = engine.execute(.delete(id: "R1"))
             #expect(result.status == .unknown); #expect(result.error?.underlyingCode == .io)
             #expect(result.error?.affectedIDs == ["R1"]); #expect(backend.deletedItems["R1"] != nil)
             #expect(try DeletionJournal(url: url).read().map(\.state) == [.pending])
@@ -1254,7 +1247,7 @@ struct OperationsTests {
             backend.items["R1"]!.fields.alerts = [EarlyAlert(before: 30, unit: .minutes)]
             backend.items["R1"]!.fields.urgent = true
             var clear = ReminderPatch(); clear.due = .clear
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: clear)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: clear)).status == .ok)
             let cleared = backend.items["R1"]!.fields
             #expect(cleared.due == nil && cleared.recurrence == nil && cleared.alerts.isEmpty && !cleared.urgent)
             let sent = try #require(backend.patches.last)
@@ -1265,27 +1258,27 @@ struct OperationsTests {
             backend.items["R1"]!.fields.alerts = [EarlyAlert(before: 1, unit: .hours)]
             backend.items["R1"]!.fields.urgent = true
             var dateOnly = ReminderPatch(); dateOnly.due = .set(.date(CalendarDate(2030, 1, 3)))
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: dateOnly)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: dateOnly)).status == .ok)
             #expect(!backend.items["R1"]!.fields.urgent)
             #expect(backend.items["R1"]!.fields.recurrence != nil && backend.items["R1"]!.fields.alerts.count == 1)
             #expect(backend.patches.last?.urgent == .clear)
 
             var contradictory = ReminderPatch(); contradictory.due = .clear; contradictory.urgent = .set(true)
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: contradictory)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", patch: contradictory)).error?.code == .invalidInput)
             var repeatAfterClear = ReminderPatch(); repeatAfterClear.due = .clear
             repeatAfterClear.recurrence = .set(Recurrence(frequency: .daily))
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: repeatAfterClear)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", patch: repeatAfterClear)).error?.code == .invalidInput)
 
             backend.items["R1"]!.fields.tags = ["home", "Work"]
             var delta = ReminderPatch(); delta.addTags = ["errand", "ERrand"]; delta.removeTags = ["work"]
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: delta)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", patch: delta)).status == .ok)
             #expect(backend.items["R1"]!.fields.tags == ["home", "errand"])
             #expect(backend.patches.last?.tags == .set(["home", "errand"]))
             #expect(backend.patches.last?.addTags == [] && backend.patches.last?.removeTags == [])
             var conflict = ReminderPatch(); conflict.tags = .set(["x"]); conflict.addTags = ["y"]
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: conflict)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", patch: conflict)).error?.code == .invalidInput)
             var overlap = ReminderPatch(); overlap.addTags = ["z"]; overlap.removeTags = ["Z"]
-            #expect(engine.execute(.update(id: "R1", version: nil, patch: overlap)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", patch: overlap)).error?.code == .invalidInput)
         }
     }
 }

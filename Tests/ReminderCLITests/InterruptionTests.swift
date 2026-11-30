@@ -10,25 +10,27 @@ struct InterruptionTests {
         let fixture = try FrontendFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let image = fixture.directory.appendingPathComponent("attachment.png")
-        let batch = fixture.directory.appendingPathComponent("batch.json")
         // 0xff produces slash-heavy base64; JSON slash escaping would exceed 24 MiB.
         let bytes = Data(repeating: 0xff, count: 16 * 1024 * 1024)
         try bytes.write(to: image)
-        try JSONEncoder().encode([["op": "add", "title": "Upload", "image": image.path],
-                                  ["op": "image", "id": "R", "image-id": "I"]]).write(to: batch)
-        let child = Process(), pipe = Pipe()
-        child.executableURL = fixture.executable
-        child.arguments = ["image-wire", batch.path]
-        child.standardOutput = pipe
-        child.standardError = FileHandle.nullDevice
-        try child.run()
-        let answer = try #require(try pipe.fileHandleForReading.readToEnd())
-        child.waitUntilExit()
-        #expect(child.terminationStatus == 0)
-        let decoded = try JSONDecoder().decode(OutputEnvelope.self, from: answer)
-        #expect(decoded.status == .ok)
-        #expect(decoded.result?.items?.map(\.status) == [.ok, .ok])
-        #expect(decoded.result?.items?.last?.result?.bytes == bytes)
+        func run(_ arguments: [String]) throws -> OutputEnvelope {
+            let child = Process(), pipe = Pipe()
+            child.executableURL = fixture.executable
+            child.arguments = arguments
+            child.standardOutput = pipe
+            child.standardError = FileHandle.nullDevice
+            try child.run()
+            let answer = try #require(try pipe.fileHandleForReading.readToEnd())
+            child.waitUntilExit()
+            #expect(child.terminationStatus == 0)
+            return try JSONDecoder().decode(OutputEnvelope.self, from: answer)
+        }
+        let upload = try run(["upload-wire", image.path])
+        #expect(upload.status == .ok)
+        #expect(upload.result?.kind == .mutation)
+        let read = try run(["image-wire", image.path])
+        #expect(read.status == .ok)
+        #expect(read.result?.bytes == bytes)
     }
 
     @Test func frontendSubprocessInterruptTerminatesAndReapsWorker() throws {
@@ -120,42 +122,41 @@ import Darwin
 import ReminderRuntime
 import ReminderCore
 final class AttachmentBackend: ReminderBackend {
-    var attachment: ImageInput?
     func checkSupport(for command: Command) throws {}
     func catalog(_ scopes: Set<CatalogScope>, listID: String?) throws -> Catalog {
         Catalog(lists: [ReminderList(id: "L", fields: ListFields(name: "Inbox"), isDefault: true)])
     }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
-        attachment = draft.images.first
-        return MutationResult(affectedIDs: ["R"])
+        MutationResult(affectedIDs: ["R"])
     }
     func reminder(id: String) throws -> Reminder? {
-        guard let image = attachment, id == "R" else { return nil }
+        guard id == "R" else { return nil }
         return Reminder(id: id, fields: ReminderFields(title: "Upload", listID: "L"),
-                        images: [ImageAttachment(id: "I", fileName: image.fileName, contentType: image.contentType, byteCount: image.bytes.count)])
+                        images: [ImageAttachment(id: "I", fileName: "wire.png", contentType: "image/png", byteCount: 16 * 1024 * 1024)])
     }
     func image(reminderID: String, imageID: String) throws -> ImageInput {
-        guard let attachment, reminderID == "R", imageID == "I" else { throw Failure(.notFound, "Missing attachment") }
-        return attachment
+        guard reminderID == "R", imageID == "I" else { throw Failure(.notFound, "Missing attachment") }
+        return ImageInput(fileName: "wire.png", contentType: "image/png", bytes: Data(repeating: 0xff, count: 16 * 1024 * 1024))
     }
 }
 let args = CommandLine.arguments
 if args.count > 1 && args[1] == "worker" {
     let channel = try WorkerChannel(buildID: "fixture-signal")
     let request = try JSONDecoder().decode(WorkerRequest.self, from: channel.readRequest())
-    if args[2] == "image-wire" {
+    if args[2] == "image-wire" || args[2] == "upload-wire" {
         let worker = WorkerComposition(backend: { AttachmentBackend() }, diagnose: { _ in fatalError("No probe required") }, authorize: { fatalError("No authorization required") })
         let output = worker.execute(request) { try channel.mutationStarted() }
         try channel.finish(result: workerPayload(output))
         exit(0)
     }
-    precondition(request == .operations([.complete(id: "fixture-id", version: nil, completed: true)], batchMode: false, display: false))
+    precondition(request == .operations([.complete(id: "fixture-id", completed: true)], display: false))
     if args[3] == "after" { try channel.mutationStarted() }
     try String(getpid()).write(toFile: args[2], atomically: true, encoding: .utf8)
     while true { _ = sleep(1) }
 } else {
     let client = RuntimeClient(executable: URL(fileURLWithPath: args[0]), arguments: ["worker", args[1], args[2]])
-    let input = args[1] == "image-wire" ? ["batch", "--file", args[2], "--json"] : ["done", "fixture-id", "--json"]
+    let input = args[1] == "image-wire" ? ["image", "R", "I", "--json"]
+        : args[1] == "upload-wire" ? ["add", "Upload", "--image", args[2], "--json"] : ["done", "fixture-id", "--json"]
     exit(frontend(input, client: client, buildID: "fixture-signal"))
 }
 """#

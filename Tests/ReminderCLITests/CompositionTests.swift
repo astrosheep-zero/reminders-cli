@@ -77,8 +77,7 @@ struct CompositionTests {
         let show = try request(["show", "C", "B"])
         let shown = try transport(worker.execute(show) { Issue.record("show must not mark") }, show, marked: false)
         #expect(shown.result?.reminders?.map(\.reminder.id) == ["C", "B"])
-        let version = try #require(try backend.items["C"]?.version())
-        #expect(String(decoding: try shown.json(), as: UTF8.self).contains("\"version\":\"\(version)\""))
+        #expect(String(decoding: try shown.json(), as: UTF8.self).contains("\"id\":\"C\""))
     }
     @Test func partialStopKeepsDefiniteFailureAfterEarlierSave() throws {
         let backend = FixtureBackend()
@@ -92,22 +91,18 @@ struct CompositionTests {
         #expect(output.error?.affectedIDs == ["A"])
         #expect(output.warnings.contains("1 item(s) committed before stopping."))
     }
-    @Test func batchStopsOnUnknownAndReportsBothReceipts() throws {
+    @Test func partialUnknownKeepsBothReceipts() throws {
         let backend = FixtureBackend()
         backend.failSave = "B"
         let worker = composition(backend)
-        let commands = try CLIParser.batchCommands(Data(#"[{"op":"done","id":"A"},{"op":"show","id":"A"},{"op":"add","title":"B"},{"op":"add","title":"C"}]"#.utf8))
-        let request = WorkerRequest.operations(commands, batchMode: true, display: true)
-        let output = try transport(worker.execute(request) {}, request, marked: true)
+        let add = try request(["add", "A", "B", "C"])
+        let output = try transport(worker.execute(add) {}, add, marked: true)
         #expect(output.exitStatus == 5 && output.status == .unknown)
         #expect(backend.saves == ["A", "B"])
         #expect(output.error?.affectedIDs == ["A", "B"])
-        let body = try #require(output.result)
-        #expect(body.kind == .batch && body.completedCount == 2 && body.totalCount == 4)
-        #expect(body.items?.map(\.status) == [.ok, .ok, .unknown])
-        #expect(body.items?.map(\.mutated) == [true, false, true])
-        #expect(body.items?[1].result?.reminders?.first?.reminder.fields.completed == true)
-        #expect(body.items?[2].error?.underlyingCode == .backend)
+        #expect(output.error?.underlyingCode == .backend)
+        #expect(output.result == nil)
+        #expect(!backend.saves.contains("C"))
     }
     @Test func markerErrorCannotBecomeDefiniteFailure() throws {
         let backend = FixtureBackend()
@@ -117,14 +112,15 @@ struct CompositionTests {
         #expect(backend.saves.isEmpty)
         #expect(output.status == .unknown && output.error?.underlyingCode == .io)
     }
-    @Test func staleVersionDoesNotSaveAndMalformedAnswersFailClosed() throws {
+    @Test func conflictAndMalformedAnswersFailClosed() throws {
         let backend = FixtureBackend()
-        let done = try request(["done", "A", "--expect-version=stale"])
-        let failed = composition(backend).execute(done) { Issue.record("Stale version must not mark") }
-        #expect(try transport(failed, done, marked: false).error?.code == .conflict)
+        let done = try request(["done", "A"])
+        let conflict = WorkerResponse.operations(items: [.init(index: 0, status: .failed,
+            error: Failure(.conflict, "Reminder changed"), warnings: [], mutated: false)], totalCount: 1, display: nil)
+        #expect(try transport(conflict, done, marked: false).error?.code == .conflict)
         #expect(backend.saves.isEmpty)
-        #expect(try transport(failed, done, marked: true).exitStatus == 5)
-        let wrongKind = WorkerResponse.operations(items: [.init(index: 0, execution: .init(status: .ok, result: .catalog(Catalog())), mutated: true)], totalCount: 1, batchMode: false, display: nil)
+        #expect(try transport(conflict, done, marked: true).exitStatus == 5)
+        let wrongKind = WorkerResponse.operations(items: [.init(index: 0, execution: .init(status: .ok, result: .catalog(Catalog())), mutated: true)], totalCount: 1, display: nil)
         #expect(try transport(wrongKind, done, marked: true).exitStatus == 5)
         #expect(Presentation.transport(.result(Data("garbled".utf8)), request: done, sawMutation: true).exitStatus == 5)
         #expect(Presentation.transport(.result(Data("garbled".utf8)), request: done, sawMutation: false).exitStatus == 6)

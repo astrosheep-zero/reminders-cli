@@ -9,7 +9,7 @@ func workerPayload(_ payload: some Encodable) throws -> Data {
 }
 
 enum WorkerRequest: Codable, Sendable, Equatable {
-    case operations([Command], batchMode: Bool, display: Bool), setup, doctor
+    case operations([Command], display: Bool), setup, doctor
 }
 
 /// Friendly names resolved in the worker for plain text only; never part of the `--json` contract.
@@ -21,18 +21,16 @@ struct DisplayDirectory: Codable, Sendable, Equatable {
     var reminders: [String: String] = [:]
 }
 
-typealias BatchItemResult = BatchItem<OperationResult>
-
-struct BatchItem<Payload: Codable & Sendable>: Codable, Sendable {
+struct OperationItemResult: Codable, Sendable {
     let index: Int
     var status: ExecutionResult.Status
-    var result: Payload?
+    var result: OperationResult?
     var error: Failure?
     var warnings: [String]
     let mutated: Bool
 }
 
-extension BatchItemResult {
+extension OperationItemResult {
     init(index: Int, execution: ExecutionResult, mutated: Bool) {
         self.init(index: index, status: execution.status, result: execution.result, error: execution.error,
                   warnings: execution.warnings, mutated: mutated)
@@ -64,7 +62,7 @@ struct Diagnostics: Codable, Sendable {
 }
 
 enum WorkerResponse: Codable, Sendable {
-    case operations(items: [BatchItemResult], totalCount: Int, batchMode: Bool, display: DisplayDirectory?)
+    case operations(items: [OperationItemResult], totalCount: Int, display: DisplayDirectory?)
     case diagnostics(Diagnostics)
 
     func validate(request: WorkerRequest, sawMutation: Bool) throws {
@@ -72,10 +70,10 @@ enum WorkerResponse: Codable, Sendable {
         switch (request, self) {
         case (.setup, .diagnostics): return
         case (.doctor, .diagnostics(let report)) where !sawMutation && report.error == nil: return
-        case (.operations(let commands, let batch, _), .operations(let items, let count, let mode, _)):
+        case (.operations(let commands, _), .operations(let items, let count, _)):
             guard sawMutation == items.contains(where: \.mutated),
                   !items.contains(where: { $0.mutated && $0.status == .failed }) else { throw contradiction }
-            guard count == commands.count, batch == mode, items.count <= count,
+            guard count == commands.count, items.count <= count,
                   items.count == count || items.last.map({ $0.status != .ok }) == true else {
                 throw Failure(.backend, "Incomplete or mismatched worker result")
             }
@@ -88,7 +86,7 @@ enum WorkerResponse: Codable, Sendable {
     }
 }
 
-private extension BatchItemResult {
+private extension OperationItemResult {
     func matches(_ command: Command) -> Bool {
         switch status {
         case .failed: return error != nil && error?.code != .outcomeUnknown && result == nil
