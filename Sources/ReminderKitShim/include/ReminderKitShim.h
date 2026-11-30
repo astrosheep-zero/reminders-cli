@@ -32,8 +32,10 @@ FOUNDATION_EXPORT BOOL RNPreflight(NSArray<NSString *> *features, NSError **erro
 - (BOOL)validateRecoveryForList:(NSString *)listID error:(NSError **)error;
 - (BOOL)validateSmartListCreationWithError:(NSError **)error;
 /// Successful miss returns NSNull; all failures return nil plus error.
-/// imageBytes is NO for ordinary reads and post-save confirmation; only explicit image reads pass YES.
-- (nullable id)reminder:(NSString *)identifier concealed:(BOOL)concealed imageBytes:(BOOL)imageBytes error:(NSError **)error;
+/// Always metadata-only: attachment files are never opened here.
+- (nullable id)reminder:(NSString *)identifier concealed:(BOOL)concealed error:(NSError **)error;
+/// Bytes for exactly one attachment on one active reminder.
+- (nullable NSDictionary<NSString *, id> *)imageAttachment:(NSString *)imageID onReminder:(NSString *)reminderID error:(NSError **)error NS_SWIFT_NAME(imageAttachment(_:onReminder:));
 /// Full models in requested ID order, or exhaustive list enumeration when IDs are nil.
 /// Each selected batch is hydrated together, including completed reminders and children.
 - (nullable NSArray<NSDictionary<NSString *, id> *> *)remindersInList:(nullable NSString *)listID identifiers:(nullable NSArray<NSString *> *)identifiers error:(NSError **)error NS_SWIFT_NAME(reminders(inList:identifiers:));

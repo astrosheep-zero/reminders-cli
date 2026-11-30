@@ -48,8 +48,8 @@ private final class SearchBridge: RNBridge {
     @objc(reminderObjectID:) func identity(_ identifier: String) -> NSString { identifier as NSString }
     @objc(list:) func list(_ identifier: String) -> NSObject { NSObject() }
     @objc(rawSections:) func sections(_ list: NSObject) -> [NSObject] { [] }
-    @objc(reminderValue:concealed:imageBytes:)
-    func value(_ object: SearchObject, concealed: Bool, imageBytes: Bool) -> NSDictionary {
+    @objc(reminderValue:concealed:)
+    func value(_ object: SearchObject, concealed: Bool) -> NSDictionary {
         ["id": object.objectID.uuid.uuidString, "hydrated": true]
     }
 }

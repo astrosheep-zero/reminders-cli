@@ -8,7 +8,7 @@ All families below are exposed by the [CLI](cli.md). `setup` is the only command
 
 - Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority, civil due day/local time/range, section, shared-assignee, and parent/child hierarchy filters before pagination, and deterministic pre-pagination sorting by due, start, priority, creation, modified or title. Smart-list search is a separate mode that also accepts sorting. Show and update use direct by-ID lookup and native title-equals resolution; `show --subtasks` appends active subtasks without duplicate rows. Ambiguous names refuse.
 - Reminder fields: title, notes, URL, priority, flagged, urgent, completion, tags, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
-- Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort and ordering.
+- Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort family with direction, and ordering.
 - Groups: enumerate, add, `edit --name`, delete. Nonempty group deletion refuses.
 - Sections: list-scoped listing, add, sparse name/order edit, delete. `sections add --before|--after` creates and orders in one native save. A neighbor must belong to the same list.
 - Tags: counts, enumeration, name change/merge via `edit --name`, remove. Tag reads count native-selected IDs; mutations use native label identities and verify receipt membership.
@@ -26,9 +26,9 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 - Arbitrary smart-list time windows, overdue-only smart filters and coordinate-free place filters are not writable.
 - Smart-list date ranges support civil `[from,before)` days and one-direction relative hours/days/weeks/months. Zero, bidirectional, negative and minute ranges refuse. Smart-list priorities exclude `none`; ordinary find permits it.
 - Multiple recurrence rules, weeks-of-year/days-of-year/setPositions, multiple URL attachments and multiple location/vehicle triggers cannot be represented losslessly; reading such a reminder fails `unsupported`.
-- Non-default sort directions not modeled by Core fail `unsupported` on read.
+- Unrecognized future native list sorting styles fail `unsupported`; all ten currently exported styles map to a sort family plus direction.
 - Reminder `clear(position)` is unsupported. List and section `position` are write-only ordering directives; omission means no reordering, and `--first`/`--last` resolve to a concrete edge anchor.
-- A smart list containing unknown native filters is preserved on read but read-only. Every edit, including name-only, refuses as deliberate safety policy.
+- A smart list containing unknown native filters is preserved on read. Name/color/icon-only edits and appearance clears preserve those opaque filters; changing `match` or any filter family refuses as deliberate safety policy.
 - Cross-list parenting, nesting deeper than one level, self-parenting, and invalid section or neighbor references refuse. A parent with subtasks moves across lists with its subtree in one save. Subtasks cannot also belong to a section.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
 - No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
@@ -36,7 +36,7 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 
 ## Images and permissions
 
-Ordinary reminder reads and image removal use attachment metadata only. `add`/`edit --image` supply up to 16 MiB of raw input bytes through the 24 MiB worker payload. Only explicit `reminder image` reads existing attachment bytes; `--out <path>` writes them atomically.
+Ordinary reminder reads and image removal use attachment metadata only, including attachments not yet downloaded from iCloud (their `fileName` is synthesized and `sourceURL` omitted). `add`/`edit --image` supply up to 16 MiB of raw input bytes through the 24 MiB worker payload. Only explicit `reminder image` reads existing attachment bytes, and it reads exactly the requested attachment; `--out <path>` writes them atomically.
 
 The isolated worker disclaims the caller's TCC responsibility, so an explicit byte read is attributed to the packaged `Reminder.app`. Without Full Disk Access for that app, macOS returns `NSCocoaErrorDomain/257` and the command reports `permission` (exit 3). Grant Full Disk Access to `Reminder.app` under System Settings > Privacy & Security > Full Disk Access, then retry:
 

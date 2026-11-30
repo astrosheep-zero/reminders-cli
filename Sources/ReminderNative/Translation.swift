@@ -7,7 +7,31 @@ enum Translation {
     static let frequencies: [Frequency] = [.daily, .weekly, .monthly, .yearly, .hourly]
     static let units: [AlertUnit] = [.minutes, .hours, .days, .weeks, .months]
     static let priorities: [Priority: Int] = [.none: 0, .high: 1, .medium: 5, .low: 9]
-    static let sorts: [ListSort: String] = [.manual: "manual", .due: "displayDate_asc", .creation: "creationDate_desc", .priority: "priority_desc", .title: "title_asc"]
+    /// Native sorting styles model each Core sort family plus an explicit direction.
+    /// `default` is the unset manual style; every other verified constant maps exactly.
+    static func listSort(_ native: String) throws -> (sort: ListSort, reverse: Bool) {
+        switch native {
+        case "default", "manual": return (.manual, false)
+        case "displayDate_asc": return (.due, false)
+        case "displayDate_desc": return (.due, true)
+        case "creationDate_desc": return (.creation, false)
+        case "creationDate_asc": return (.creation, true)
+        case "priority_desc": return (.priority, false)
+        case "priority_asc": return (.priority, true)
+        case "title_asc": return (.title, false)
+        case "title_desc": return (.title, true)
+        default: throw Failure(.unsupported, "Native list sorting \(native) cannot be represented")
+        }
+    }
+    static func sorting(_ sort: ListSort, reverse: Bool) -> String {
+        switch sort {
+        case .manual: return "manual"
+        case .due: return reverse ? "displayDate_desc" : "displayDate_asc"
+        case .creation: return reverse ? "creationDate_asc" : "creationDate_desc"
+        case .priority: return reverse ? "priority_asc" : "priority_desc"
+        case .title: return reverse ? "title_desc" : "title_asc"
+        }
+    }
 
     static func value<T>(_ raw: [String: Any], _ key: String, as: T.Type = T.self) throws -> T {
         guard let value = raw[key] as? T else { throw Failure(.backend, "Native response missing or invalid \(key)") }
@@ -173,7 +197,7 @@ enum Translation {
     }
     static func listFields(_ fields: ListFields) throws -> [String: Any] {
         var result: [String: Any] = ["name": fields.name, "pinned": fields.pinned, "groceries": fields.kind == .groceries,
-            "sorting": sorts[fields.sort]!, "groupID": fields.groupID as Any? ?? NSNull(), "icon": fields.icon as Any? ?? NSNull()]
+            "sorting": sorting(fields.sort, reverse: fields.reverse), "groupID": fields.groupID as Any? ?? NSNull(), "icon": fields.icon as Any? ?? NSNull()]
         result["color"] = try color(fields.color) as Any? ?? NSNull()
         if let p = fields.position { result["position"] = position(p) }
         return result
@@ -195,14 +219,12 @@ enum Translation {
     }
     static func list(_ raw: [String: Any], defaultID: String) throws -> ReminderList {
         let nativeSort = raw["sorting"] as? String ?? "default"
-        guard let sort = nativeSort == "default" ? .manual : sorts.first(where: { $0.value == nativeSort })?.key else {
-            throw Failure(.unsupported, "Native list sorting \(nativeSort) cannot be represented")
-        }
+        let (sort, reverse) = try listSort(nativeSort)
         let members: [[String: Any]] = try value(raw, "members")
         let id: String = try value(raw, "id")
         let fields = try ListFields(name: value(raw, "name"), color: color(raw["color"] as? [String: Any]),
             icon: raw["icon"] as? String, groupID: raw["groupID"] as? String, pinned: value(raw, "pinned"),
-            kind: (value(raw, "groceries") as Bool) ? .groceries : .standard, sort: sort,
+            kind: (value(raw, "groceries") as Bool) ? .groceries : .standard, sort: sort, reverse: reverse,
             position: position(raw["position"] as? [String: Any]))
         return try ReminderList(id: id, fields: fields, isDefault: id.caseInsensitiveCompare(defaultID) == .orderedSame,
             members: members.filter { ($0["status"] as? Int) == 1 }.map { try Member(id: value($0, "id"), name: value($0, "name"), isCurrentUser: value($0, "me")) })

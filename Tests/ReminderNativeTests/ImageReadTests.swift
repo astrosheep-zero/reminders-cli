@@ -14,12 +14,16 @@ private final class OfflineImage: NSObject {
     @objc let uti = "public.png"
     @objc let width = 1
     @objc let height = 1
-    @objc let fileSize = 3
+    @objc var fileSize = 3
 }
 
 private final class ImageAttachments: NSObject {
     @objc let urlAttachments: [NSObject] = []
-    @objc let imageAttachments = [OfflineImage()]
+    @objc let imageAttachments: [OfflineImage]
+    init(_ images: [OfflineImage]) {
+        imageAttachments = images
+        super.init()
+    }
 }
 
 private final class ImageReminder: NSObject {
@@ -30,7 +34,7 @@ private final class ImageReminder: NSObject {
     @objc let isUrgentStateEnabledForCurrentUser = false
     @objc let flagged = 0
     @objc let priority = 0
-    @objc let attachmentContext = ImageAttachments()
+    @objc let attachmentContext: ImageAttachments
     @objc let parentReminderID: ImageIdentity? = nil
     @objc let subtaskContext: NSObject? = nil
     @objc let notesAsString: String? = nil
@@ -45,10 +49,14 @@ private final class ImageReminder: NSObject {
     @objc let contactHandles: NSObject? = nil
     @objc let assignmentContext: NSObject? = nil
     @objc let dueDateDeltaAlertContext: NSObject? = nil
+    init(_ context: ImageAttachments) {
+        attachmentContext = context
+        super.init()
+    }
 }
 
 private final class ImageReadBridge: RNBridge {
-    let row = ImageReminder()
+    let row = ImageReminder(ImageAttachments([OfflineImage(), OfflineImage()]))
     var fileFailure: NSError?
     var reads = 0
 
@@ -71,13 +79,15 @@ private final class ImageReadBridge: RNBridge {
 
 struct NativeImageReadTests {
     private let bridge = ImageReadBridge()
-    private var image: OfflineImage { bridge.row.attachmentContext.imageAttachments[0] }
+    private var images: [OfflineImage] { bridge.row.attachmentContext.imageAttachments }
+    private var image: OfflineImage { images[0] }
+    private var sibling: OfflineImage { images[1] }
     private var reminderID: String { bridge.row.objectID.uuid.uuidString }
     private var backend: NativeReminderBackend {
         NativeReminderBackend(openBridge: { bridge }, permission: { "fullAccess" })
     }
-    private func readImage() throws -> ImageInput {
-        try backend.image(reminderID: reminderID, imageID: image.objectID.uuid.uuidString)
+    private func readImage(_ target: OfflineImage? = nil) throws -> ImageInput {
+        try backend.image(reminderID: reminderID, imageID: (target ?? image).objectID.uuid.uuidString)
     }
     private func cocoaError(_ code: CocoaError.Code, underlying: Int32? = nil) -> NSError {
         NSError(domain: NSCocoaErrorDomain, code: code.rawValue, userInfo: underlying.map {
@@ -122,16 +132,38 @@ struct NativeImageReadTests {
         image.fileURL = nil
         let failure = try failure(.notFound, includes: ["no local file URL", "iCloud", "Open Reminders"])
         #expect(!failure.message.contains("Full Disk Access"))
-        let metadataFailure = try #require(throws: Failure.self) { _ = try backend.reminder(id: reminderID) }
-        #expect(metadataFailure.code == .backend)
-        #expect(metadataFailure.message == "Native image URL (image may not be downloaded) returned no value")
         #expect(bridge.reads == 0)
+    }
+
+    @Test func ordinaryReadSynthesizesFileNameForUndownloadedImage() throws {
+        image.fileURL = nil
+        let reminder = try #require(try backend.reminder(id: reminderID))
+        let name = try #require(reminder.images.first)
+        #expect(name.fileName == image.objectID.uuid.uuidString + ".png")
+        #expect(name.fileName.isEmpty == false)
+        #expect(name.contentType == "public.png")
+        #expect(bridge.reads == 0)
+    }
+
+    @Test func siblingUndownloadedOrOversizedImageDoesNotBlockTargetExport() throws {
+        for prepare in [
+            { self.image.fileURL = nil },
+            { self.image.fileURL = NSURL(fileURLWithPath: "/offline/oversized.png"); self.image.fileSize = 17 * 1024 * 1024 }
+        ] {
+            prepare()
+            bridge.reads = 0
+            _ = try backend.reminder(id: reminderID)
+            let input = try readImage(sibling)
+            #expect(input.bytes == Data([1, 2, 3]))
+            #expect(input.fileName == "attachment.png")
+            #expect(bridge.reads == 1)
+        }
     }
 
     @Test func otherFileReadErrorsRemainBackendFailuresAndMetadataDoesNotReadBytes() throws {
         bridge.fileFailure = cocoaError(.fileReadUnknown)
         let reminder = try #require(try backend.reminder(id: reminderID))
-        #expect(reminder.images.map(\.fileName) == ["attachment.png"])
+        #expect(reminder.images.map(\.fileName) == ["attachment.png", "attachment.png"])
         #expect(bridge.reads == 0)
         _ = try failure(.backend, includes: ["Read native image attachment", "NSCocoaErrorDomain/256"])
         bridge.fileFailure = nil

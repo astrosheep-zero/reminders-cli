@@ -67,13 +67,19 @@ final class ImageStaging {
         let root = directory.resolvingSymlinksInPath().standardizedFileURL.path
         var newIDs: Set<String> = []
         for image in nativeImages {
-            let source: URL = try Translation.value(image, "sourceURL")
-            let path = source.resolvingSymlinksInPath().standardizedFileURL.path
-            guard source.isFileURL, path != root, !path.hasPrefix(root + "/") else {
-                throw Failure(.backend, "Native attachment still aliases staging; private lease retained")
-            }
             let id: String = try Translation.value(image, "id")
-            if !existingIDs.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) { newIDs.insert(id.uppercased()) }
+            let existing = existingIDs.contains { $0.caseInsensitiveCompare(id) == .orderedSame }
+            // A pre-existing attachment may legitimately lack a local file URL while
+            // iCloud has not downloaded it; only new attachments owe a source file.
+            if let source = image["sourceURL"] as? URL {
+                let path = source.resolvingSymlinksInPath().standardizedFileURL.path
+                guard source.isFileURL, path != root, !path.hasPrefix(root + "/") else {
+                    throw Failure(.backend, "Native attachment still aliases staging; private lease retained")
+                }
+            } else if !existing {
+                throw Failure(.backend, "New native image metadata receipts are incomplete; private lease retained")
+            }
+            if !existing { newIDs.insert(id.uppercased()) }
         }
         guard newIDs.count >= inputs.count else {
             throw Failure(.backend, "New native image metadata receipts are incomplete; private lease retained")

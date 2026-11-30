@@ -36,7 +36,8 @@ BOOL RNPreflight(NSArray<NSString *> *features, NSError **error) {
         CheckSignatures(@"REMStore initUserInteractive: @ B; REMListSectionsDataView initWithStore: @ @; REMTemplatesDataView initWithStore: @ @; "
             "+REMReminder objectIDWithUUID: @ @; +REMReminderFetchOptions fetchOptionsIncludingDueDateDeltaAlerts @; +REMReminderFetchOptions fetchOptionsIncludingConcealed @; +REMReminderFetchOptions defaultFetchOptions @; "
             "REMStore fetchRemindersWithObjectIDs:fetchOptions:error: @ @ @ ^@; "
-            "REMSaveRequest initWithStore: @ @; REMSaveRequest saveSynchronouslyWithError: B ^@; REMSaveRequest trackedReminderChangeItems @; REMSaveRequestTrackedValueContainer valueWithoutPerformingCopy @");
+            "REMSaveRequest initWithStore: @ @; REMSaveRequest saveSynchronouslyWithError: B ^@; REMSaveRequest trackedReminderChangeItems @; REMSaveRequestTrackedValueContainer valueWithoutPerformingCopy @; "
+            "REMReminderSubtaskContext fetchRemindersWithError: @ ^@; REMReminderSubtaskContext fetchRemindersWithFetchOptions:error: @ @ ^@");
         NSDictionary<NSString *, NSString *> *table = @{
             @"reminder.find": @"REMSiriSearchDataView_RemindersByCriteriaInvocation initWithFetchResultTokenToDiffAgainst: @ @; REMStore resultFromPerformingSwiftInvocation:parametersData:storages:error: @ @ @ @ ^@; REMStoreSwiftInvocationResult resultData @; REMStore fetchRemindersWithObjectIDs:fetchOptions:error: @ @ @ ^@",
             @"reminder.list": @"REMRemindersDataView initWithStore: @ @; REMRemindersDataView fetchRemindersWithListID:includingSubtasks:includingCompleted:error: @ @ B B ^@",
@@ -61,33 +62,38 @@ BOOL RNPreflight(NSArray<NSString *> *features, NSError **error) {
             @"early": @"REMDueDateDeltaInterval initWithUnit:count: @ q q; REMReminderDueDateDeltaAlertContextChangeItem addDueDateDeltaAlertWithDueDateDelta: @ @; REMReminderDueDateDeltaAlertContextChangeItem removeAllFetchedDueDateDeltaAlerts v",
             @"tags": @"REMReminderHashtagContextChangeItem addHashtagWithType:name: @ q @; REMReminderHashtagContextChangeItem removeAllHashtags v; REMReminderHashtagContextChangeItem removeHashtag: v @",
             @"location": @"REMAlarmLocationTrigger initWithStructuredLocation:proximity: @ @ q; REMAlarmVehicleTrigger initWithEvent: @ q; REMStructuredLocation initWithTitle: @ @; "
-                "REMStructuredLocation setLatitude: v d; REMStructuredLocation setLongitude: v d; REMStructuredLocation setRadius: v d; REMReminderChangeItem addAlarmWithTrigger: @ @",
-            @"contact": @"REMContactRepresentation initWithPhones:emails: @ @ @; REMReminderStorage setContactHandles: v @",
+                "REMStructuredLocation setLatitude: v d; REMStructuredLocation setLongitude: v d; REMStructuredLocation setRadius: v d; REMReminderChangeItem addAlarmWithTrigger: @ @; "
+                "REMStructuredLocation setAddress: v @; REMReminderChangeItem removeAlarm: v @",
+            @"contact": @"REMContactRepresentation initWithPhones:emails: @ @ @; REMReminderStorage setContactHandles: v @; REMAlarmContactTrigger contactRepresentation @; "
+                "REMAlarmContactTrigger initWithContactRepresentation: @ @; REMReminderChangeItem addAlarmWithTrigger: @ @; REMReminderChangeItem removeAlarm: v @",
             @"url": @"REMReminderAttachmentContextChangeItem setURLAttachmentWithURL: @ @; REMReminderAttachmentContextChangeItem removeURLAttachments v",
             @"addImages": @"REMReminderAttachmentContextChangeItem addImageAttachmentWithURL:width:height:error: @ @ Q Q ^@",
             @"removeImages": @"REMReminderAttachmentContextChangeItem removeAttachment: v @",
             @"assigneeID": @"REMReminderAssignmentContextChangeItem addAssignmentWithAssignee:originator:status: @ @ @ q; REMReminderAssignmentContextChangeItem removeAllAssignments v",
-            @"listID": @"REMListChangeItem addReminderChangeItem: v @; REMReminderSubtaskContextChangeItem addReminderChangeItem: v @; REMReminderStorage setListID: v @; REMReminderChangeItem removeFromParentReminder v; REMReminderAssignmentContextChangeItem removeAllAssignments v",
+            @"listID": @"REMListChangeItem addReminderChangeItem: v @; REMReminderSubtaskContextChangeItem addReminderChangeItem: v @; REMReminderStorage setListID: v @; REMReminderChangeItem removeFromParentReminder v; REMReminderAssignmentContextChangeItem removeAllAssignments v; REMReminderSubtaskContext fetchRemindersWithError: @ ^@",
             @"position": @"REMListChangeItem insertReminderChangeItem:afterReminderChangeItem: v @ @; REMListChangeItem insertReminderChangeItem:beforeReminderChangeItem: v @ @; "
                 "REMReminderSubtaskContextChangeItem insertReminderChangeItem:afterReminderChangeItem: v @ @; REMReminderSubtaskContextChangeItem insertReminderChangeItem:beforeReminderChangeItem: v @ @; REMList reminderIDsOrdering @",
             @"sectionID": @"REMMembership initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn: @ @ @ B @; REMMemberships initWithMembershipByMemberIdentifier: @ @; REMListSectionContextChangeItem setUnsavedMembershipsOfRemindersInSections: v @",
-            @"list.create": @"REMSaveRequest addListWithName:toAccountChangeItem:listObjectID: @ @ @ @",
+            @"list.create": @"REMSaveRequest updateAccount: @ @; REMSaveRequest addListWithName:toAccountChangeItem:listObjectID: @ @ @ @",
             @"list.update": @"REMSaveRequest updateList: @ @; REMListStorage setName: v @; REMListStorage setSortingStyle: v @; REMListChangeItem setIsPinned: v B; "
-                "REMListGroceryContextChangeItem setShouldCategorizeGroceryItems: v B; REMListGroceryContextChangeItem setGroceryLocaleID: v @",
+                "REMListGroceryContextChangeItem setShouldCategorizeGroceryItems: v B; REMListGroceryContextChangeItem setGroceryLocaleID: v @; "
+                "REMSaveRequest updateAccount: @ @; REMAccountChangeItem addListChangeItem: v @; REMAccountChangeItem insertListChangeItem:afterListChangeItem: v @ @; "
+                "REMAccountChangeItem insertListChangeItem:beforeListChangeItem: v @ @; REMListSublistContextChangeItem addListChangeItem: v @; "
+                "REMListSublistContextChangeItem insertListChangeItem:afterListChangeItem: v @ @; REMListSublistContextChangeItem insertListChangeItem:beforeListChangeItem: v @ @",
             @"list.delete": @"REMListChangeItem removeFromParent v",
-            @"group.create": @"REMSaveRequest addGroupWithName:toAccountGroupContextChangeItem: @ @ @",
+            @"group.create": @"REMSaveRequest updateAccount: @ @; REMAccountChangeItem groupContext @; REMSaveRequest addGroupWithName:toAccountGroupContextChangeItem: @ @ @",
             @"group.rename": @"REMListStorage setName: v @",
             @"section.create": @"REMSaveRequest addListSectionWithDisplayName:toListSectionContextChangeItem: @ @ @",
             @"section.rename": @"REMSaveRequest updateListSection: @ @; REMListSectionStorage setDisplayName: v @",
             @"section.move": @"REMListSectionContextChangeItem setUnsavedSectionIDsOrdering: v @; REMListSectionContextChangeItem setShouldUpdateSectionsOrdering: v B",
             @"section.delete": @"REMSaveRequest updateListSection: @ @; REMListSectionChangeItem removeFromList v",
-            @"smart.create": @"REMSaveRequest addCustomSmartListWithName:toAccountChangeItem:smartListObjectID: @ @ @ @",
-            @"smart.update": @"REMSmartListStorage setFilterData: v @; REMSmartListCustomContextChangeItem setName: v @; REMSmartListCustomContextChangeItem setColor: v @; REMSmartListCustomContextChangeItem setBadge: v @; REMSmartListStorage setMinimumSupportedVersion: v q; REMSmartListStorage setEffectiveMinimumSupportedVersion: v q",
-            @"smart.delete": @"REMSmartListChangeItem removeFromParentWithAccountChangeItem: v @",
+            @"smart.create": @"REMSaveRequest updateAccount: @ @; REMSaveRequest addCustomSmartListWithName:toAccountChangeItem:smartListObjectID: @ @ @ @",
+            @"smart.update": @"REMSaveRequest updateSmartList: @ @; REMSmartListStorage setFilterData: v @; REMSmartListCustomContextChangeItem setName: v @; REMSmartListCustomContextChangeItem setColor: v @; REMSmartListCustomContextChangeItem setBadge: v @; REMSmartListStorage setMinimumSupportedVersion: v q; REMSmartListStorage setEffectiveMinimumSupportedVersion: v q",
+            @"smart.delete": @"REMSaveRequest updateSmartList: @ @; REMSaveRequest updateAccount: @ @; REMSmartListChangeItem removeFromParentWithAccountChangeItem: v @",
             @"smart.find": @"REMRemindersListDataView_CustomSmartListInvocation initWithFetchResultTokenToDiffAgainst: @ @; REMStore resultFromPerformingSwiftInvocation:parametersData:storages:error: @ @ @ @ ^@",
-            @"template.create": @"REMTemplateConfiguration initWithSourceListID:shouldSaveCompleted: @ @ B; REMSaveRequest addTemplateWithName:configuration:toAccountChangeItem: @ @ @ @",
-            @"template.use": @"REMSaveRequest addListUsingTemplate:toAccountChangeItem: @ @ @",
-            @"template.delete": @"REMTemplateChangeItem removeFromParentAccount v",
+            @"template.create": @"REMSaveRequest updateAccount: @ @; REMTemplateConfiguration initWithSourceListID:shouldSaveCompleted: @ @ B; REMSaveRequest addTemplateWithName:configuration:toAccountChangeItem: @ @ @ @",
+            @"template.use": @"REMSaveRequest updateAccount: @ @; REMSaveRequest addListUsingTemplate:toAccountChangeItem: @ @ @",
+            @"template.delete": @"REMSaveRequest updateTemplate: @ @; REMTemplateChangeItem removeFromParentAccount v",
             @"appearance": @"+REMColor colorWithHexString: @ @; REMColor initWithCKSymbolicColorName:hexString: @ @ @; REMListBadge initWithEmblem: @ @; REMListBadge initWithEmoji: @ @"
         };
         for (NSString *feature in features) {

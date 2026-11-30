@@ -116,6 +116,9 @@ static id OptionalObject(id target, const char *name) {
 static void Put(NSMutableDictionary *dictionary, NSString *key, id value) {
     if (value) dictionary[key] = value;
 }
+static void MergeUniqueStrings(NSMutableArray *target, id values) {
+    for (id value in values ?: @[]) if (![target containsObject:value]) [target addObject:value];
+}
 static id Nullable(id value) { return value == NSNull.null ? nil : value; }
 static id CacheValue(NSMutableDictionary *cache, id key, id value) {
     cache[key] = value ?: NSNull.null;
@@ -557,7 +560,15 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
 - (NSData *)readImageAtURL:(NSURL *)url error:(NSError **)error {
     return [NSData dataWithContentsOfURL:url options:0 error:error];
 }
-- (NSDictionary *)reminderValue:(id)reminder concealed:(BOOL)concealed imageBytes:(BOOL)imageBytes {
+// A pre-existing iCloud attachment can lack a local file URL. Metadata reads must
+// stay non-fatal, so synthesize a deterministic name without a sourceURL.
+static NSString *FallbackImageName(NSString *identifier, NSString *uti) {
+    NSString *suffix = @{@"public.png": @".png", @"public.jpeg": @".jpg", @"public.gif": @".gif",
+        @"org.webmproject.webp": @".webp", @"public.heic": @".heic", @"public.heif": @".heif",
+        @"public.tiff": @".tiff", @"com.microsoft.bmp": @".bmp"}[uti] ?: @"";
+    return [identifier stringByAppendingString:suffix];
+}
+- (NSDictionary *)reminderValue:(id)reminder concealed:(BOOL)concealed {
     NSMutableDictionary *result = [@{@"id": ObjectID(reminder), @"title": Required(O(reminder, "titleAsString"), @"Reminder title"),
         @"completed": @(B(reminder, "isCompleted")), @"flagged": @(I(reminder, "flagged")), @"priority": @(I(reminder, "priority"))} mutableCopy];
     Put(result, @"listID", ID(O(reminder, "listID")));
@@ -578,6 +589,9 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
     NSArray *rules = O(reminder, "recurrenceRules") ?: @[];
     if (rules.count > 1) Refuse(RNErrorUnsupported, @"Multiple native recurrence rules cannot be represented without loss");
     if (rules.count) result[@"repeat"] = RuleValue(rules.firstObject);
+    NSMutableArray *phones = [NSMutableArray array], *emails = [NSMutableArray array];
+    id contact = O(reminder, "contactHandles");
+    if (contact) { MergeUniqueStrings(phones, O(contact, "phones")); MergeUniqueStrings(emails, O(contact, "emails")); }
     for (id alarm in O(reminder, "alarms") ?: @[]) {
         if (B(alarm, "isSnooze")) continue;
         id trigger = Required(O(alarm, "trigger"), @"Alarm trigger");
@@ -585,30 +599,25 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
         if (place) {
             if (result[@"location"]) Refuse(RNErrorUnsupported, @"Multiple location/vehicle alarms cannot be represented without loss");
             result[@"location"] = place;
+        } else if ([trigger isKindOfClass:C(@"REMAlarmContactTrigger")]) {
+            id rep = Required(O(trigger, "contactRepresentation"), @"Contact alarm representation");
+            MergeUniqueStrings(phones, O(rep, "phones"));
+            MergeUniqueStrings(emails, O(rep, "emails"));
         } else if ([trigger isKindOfClass:C(@"REMAlarmDateTrigger")]) Required(O(trigger, "dateComponents"), @"Date alarm");
         else Refuse(RNErrorUnsupported, [@"Unrepresentable alarm type " stringByAppendingString:NSStringFromClass([trigger class])]);
     }
-    id contact = O(reminder, "contactHandles");
-    if (contact) result[@"contact"] = @{@"phones": O(contact, "phones") ?: @[], @"emails": O(contact, "emails") ?: @[]};
+    if (phones.count || emails.count) result[@"contact"] = @{@"phones": phones, @"emails": emails};
     id attachments = O(reminder, "attachmentContext");
     result[@"urls"] = Map(OptionalObject(attachments, "urlAttachments"), ^id(id attachment) {
         return Required([O(attachment, "url") absoluteString], @"URL attachment");
     });
     result[@"images"] = Map(OptionalObject(attachments, "imageAttachments"), ^id(id image) {
         NSURL *url = O(image, "fileURL");
-        if (!url) Refuse(imageBytes ? RNErrorNotFound : RNErrorBackend, imageBytes
-            ? @"Image attachment has no local file URL; it may not be downloaded from iCloud yet. Open Reminders to download it, then retry."
-            : @"Native image URL (image may not be downloaded) returned no value");
-        NSMutableDictionary *info = [@{@"id": ObjectID(image), @"type": Required(O(image, "uti"), @"Image content type"),
-            @"size": @(I(image, "fileSize")), @"fileName": url.lastPathComponent, @"sourceURL": url} mutableCopy];
-        if (imageBytes) {
-            if ([info[@"size"] unsignedLongLongValue] > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
-            NSError *fileError = nil;
-            NSData *bytes = [self readImageAtURL:url error:&fileError];
-            if (!bytes) RefuseImageRead(url, fileError);
-            info[@"data"] = bytes;
-            info[@"size"] = @(bytes.length);
-        }
+        NSString *uti = Required(O(image, "uti"), @"Image content type");
+        NSString *fileName = url.lastPathComponent ?: FallbackImageName(ObjectID(image), uti);
+        NSMutableDictionary *info = [@{@"id": ObjectID(image), @"type": uti,
+            @"size": @(I(image, "fileSize")), @"fileName": fileName} mutableCopy];
+        if (url) info[@"sourceURL"] = url;
         return info;
     });
     id assignment = OptionalObject(O(reminder, "assignmentContext"), "currentAssignment");
@@ -621,14 +630,35 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
     Put(result, @"position", [self positionForReminder:reminder]);
     return result;
 }
-- (id)reminder:(NSString *)identifier concealed:(BOOL)concealed imageBytes:(BOOL)imageBytes error:(NSError **)error {
+- (id)reminder:(NSString *)identifier concealed:(BOOL)concealed error:(NSError **)error {
     // NSNull means a successful by-ID miss; nil is exclusively failure.
     return [self guard:^id {
         id object = [self rawReminder:identifier concealed:concealed];
         if (!object) return NSNull.null;
         BOOL hidden = [self rawReminder:identifier concealed:NO] == nil || [self isConcealed:object];
         if (hidden != concealed) return NSNull.null;
-        return [self reminderValue:object concealed:concealed imageBytes:imageBytes];
+        return [self reminderValue:object concealed:concealed];
+    } error:error];
+}
+- (NSDictionary<NSString *, id> *)imageAttachment:(NSString *)imageID onReminder:(NSString *)reminderID error:(NSError **)error {
+    // Explicit byte reads touch exactly the requested attachment; sibling
+    // attachments (undownloaded or oversized) never participate.
+    return [self guard:^id {
+        id reminder = [self existingReminder:reminderID];
+        id attachments = OptionalObject(O(reminder, "attachmentContext"), "imageAttachments") ?: @[];
+        id image = nil;
+        for (id candidate in attachments) if (SameID(ObjectID(candidate), imageID)) { image = candidate; break; }
+        if (!image) Refuse(RNErrorNotFound, @"Image attachment not found");
+        NSURL *url = O(image, "fileURL");
+        if (!url) Refuse(RNErrorNotFound, @"Image attachment has no local file URL; it may not be downloaded from iCloud yet. Open Reminders to download it, then retry.");
+        if (I(image, "fileSize") > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
+        NSError *fileError = nil;
+        NSData *bytes = [self readImageAtURL:url error:&fileError];
+        if (!bytes) RefuseImageRead(url, fileError);
+        if (bytes.length > 16 * 1024 * 1024) Refuse(RNErrorUnsupported, @"Native image exceeds 16 MiB transport limit");
+        if (bytes.length == 0) Refuse(RNErrorBackend, @"Native image attachment is empty");
+        return @{@"id": ObjectID(image), @"type": Required(O(image, "uti"), @"Image content type"),
+            @"fileName": url.lastPathComponent, @"data": bytes};
     } error:error];
 }
 - (NSArray *)valuesForReminderIDs:(NSArray<NSString *> *)identifiers {
@@ -640,7 +670,7 @@ static void RefuseImageRead(NSURL *url, NSError *error) {
         return reminder;
     });
     for (NSString *listID in listIDs) if (![self rawSections:[self list:listID]].count) [_sectionlessLists addObject:listID];
-    return Map(objects, ^id(id reminder) { return [self reminderValue:reminder concealed:NO imageBytes:NO]; });
+    return Map(objects, ^id(id reminder) { return [self reminderValue:reminder concealed:NO]; });
 }
 - (NSArray *)remindersInList:(NSString *)listID identifiers:(NSArray<NSString *> *)identifiers error:(NSError **)error {
     return [self guard:^id {
@@ -988,7 +1018,12 @@ static id SubtaskContext(id request, id parent) {
     }
     if (fields[@"contact"]) {
         NSDictionary *contact = Nullable(fields[@"contact"]);
-        V1(change, "setContactHandles:", contact ? O2([C(@"REMContactRepresentation") alloc], "initWithPhones:emails:", contact[@"phones"], contact[@"emails"]) : nil);
+        // Contact handles and the "When Messaging" alarm trigger move together.
+        RemoveAlarms(change, ^BOOL(id trigger) { return [trigger isKindOfClass:C(@"REMAlarmContactTrigger")]; });
+        id rep = contact ? Required(O2([C(@"REMContactRepresentation") alloc], "initWithPhones:emails:", contact[@"phones"], contact[@"emails"]), @"Contact representation") : nil;
+        V1(change, "setContactHandles:", rep);
+        if (rep) Required(O1(change, "addAlarmWithTrigger:",
+            Required(O1([C(@"REMAlarmContactTrigger") alloc], "initWithContactRepresentation:", rep), @"Contact trigger")), @"Add contact alarm");
     }
     if (fields[@"url"]) {
         id context = O(change, "attachmentContext"); V(context, "removeURLAttachments");

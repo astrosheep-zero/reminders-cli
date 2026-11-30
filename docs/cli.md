@@ -46,7 +46,7 @@ reminder done ID1 ID2 --json
 
 Run a family alone to list it, or `catalog` to read all families. Use `--help` after a family and action for exact flags.
 
-- `lists`: `add`, `edit`, `clear-completed`, `delete`; supports color, icon, group, pin, kind, sort, and position via `--first`, `--last`, `--before`, or `--after`. `edit --clear` accepts `color,icon,group`. An omitted `--group` follows the neighbor list's group; an explicit conflicting group fails.
+- `lists`: `add`, `edit`, `clear-completed`, `delete`; supports color, icon, group, pin, kind, sort direction (`--reverse | --no-reverse`), and position via `--first`, `--last`, `--before`, or `--after`. `add` requires `--sort` with either direction flag. Changing the sort family without a direction flag resets to that family's default direction; `manual` cannot be reversed. `edit --clear` accepts `color,icon,group`. An omitted `--group` follows the neighbor list's group; an explicit conflicting group fails.
 - `sections [--list <list>]`: `add`, `edit`, `delete` require `--list`. `sections add Today --list Work --before Later` creates and orders the section in one native save. `edit` accepts `--name` and one of `--first`, `--last`, `--before`, `--after`; an anchor must be in that list. `--first`/`--last` resolve to that list's edge, and a section already at that edge is a clean no-op. Deleting a section retains its reminders.
 - `groups`: `add`, `edit <id|name> --name <new-name>`, `delete`. `tags`: `edit <tag> --name <new-name>`, `delete`. For example, `reminder groups edit Personal --name Home` and `reminder tags edit errands --name shopping`.
 - `smart-lists`: `add`, `edit`, `delete`; see the filter flags below.

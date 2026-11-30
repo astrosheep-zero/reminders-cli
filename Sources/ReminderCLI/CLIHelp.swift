@@ -27,7 +27,7 @@ enum CLIHelp {
           --contact-phone <number> and --contact-email <address> (repeatable)
           --repeat hourly|daily|weekly|yearly|monthly [--every <N>] [--weekdays <CSV, e.g. mon,-1fri>] [--month-days <CSV>] [--months <CSV>] [--count <N> | --until <day>]
         """
-    private static let listFlags = "[--color <color>] [--icon <icon>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--first | --last | --before <neighbor> | --after <neighbor>]"
+    private static let listFlags = "[--color <color>] [--icon <icon>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--reverse | --no-reverse] [--first | --last | --before <neighbor> | --after <neighbor>]"
     private static let smartFlags = """
           --tag / --tags <tag> (repeatable or CSV), --tag-match all|any (requires tags; default all)
           --priority / --priorities low|medium|high (repeatable or CSV)

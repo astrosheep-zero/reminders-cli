@@ -18,10 +18,15 @@ extension Arguments {
             patch.pinned = try bool("pinned")
             patch.kind = try typed("kind", ListKind.init(rawValue:))
             patch.sort = try typed("sort", ListSort.init(rawValue:))
+            patch.reverse = try bool("reverse")
             patch.position = try position()
             if name == "lists add" {
-                return .list(.create(ListFields(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
-                    pinned: patch.pinned ?? false, kind: patch.kind ?? .standard, sort: patch.sort ?? .manual, position: patch.position)))
+                if patch.reverse != nil && patch.sort == nil { throw invalid("--reverse requires --sort") }
+                let fields = ListFields(name: target, color: patch.color, icon: patch.icon, groupID: patch.groupID,
+                    pinned: patch.pinned ?? false, kind: patch.kind ?? .standard, sort: patch.sort ?? .manual,
+                    reverse: patch.reverse ?? false, position: patch.position)
+                try Validation.list(fields)
+                return .list(.create(fields))
             }
             patch.name = try take("name")
             let clear = try clearFields { ListClear(rawValue: $0 == "group" ? "groupID" : $0) }

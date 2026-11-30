@@ -416,11 +416,13 @@ public struct ListFields: Codable, Sendable, Equatable {
     public var pinned: Bool
     public var kind: ListKind
     public var sort: ListSort
+    public var reverse: Bool
     public var position: Position?
     public init(name: String, color: String? = nil, icon: String? = nil, groupID: String? = nil,
-                pinned: Bool = false, kind: ListKind = .standard, sort: ListSort = .manual, position: Position? = nil) {
+                pinned: Bool = false, kind: ListKind = .standard, sort: ListSort = .manual, reverse: Bool = false,
+                position: Position? = nil) {
         self.name = name; self.color = color; self.icon = icon; self.groupID = groupID
-        self.pinned = pinned; self.kind = kind; self.sort = sort; self.position = position
+        self.pinned = pinned; self.kind = kind; self.sort = sort; self.reverse = reverse; self.position = position
     }
 }
 public enum ListClear: String, Codable, Sendable { case color, icon, groupID }
@@ -430,6 +432,7 @@ public struct ListPatch: Codable, Sendable, Equatable {
     public var pinned: Bool?
     public var kind: ListKind?
     public var sort: ListSort?
+    public var reverse: Bool?
     public var position: Position?
     public init() {}
     public func validate(clear: [ListClear]) throws {
@@ -438,12 +441,18 @@ public struct ListPatch: Codable, Sendable, Equatable {
         guard Set(clear).count == clear.count, Set(clear).isDisjoint(with: optional.keys) else {
             throw Failure(.invalidInput, "Duplicate or conflicting fields/clear")
         }
+        if reverse == true && sort == .manual { throw Failure(.invalidInput, "Manual list sort cannot be reversed") }
     }
     public func applying(to old: ListFields, clear: [ListClear] = []) throws -> ListFields {
         try validate(clear: clear)
+        let nextSort = sort ?? old.sort
+        // Changing the sort family without naming a direction uses that family's default;
+        // an omitted sort keeps the existing direction.
+        let nextReverse: Bool = reverse ?? (sort.map { $0 != old.sort } == true ? false : old.reverse)
+        if nextSort == .manual && nextReverse { throw Failure(.invalidInput, "Manual list sort cannot be reversed") }
         return ListFields(name: name ?? old.name, color: clear.contains(.color) ? nil : color ?? old.color,
             icon: clear.contains(.icon) ? nil : icon ?? old.icon, groupID: clear.contains(.groupID) ? nil : groupID ?? old.groupID,
-            pinned: pinned ?? old.pinned, kind: kind ?? old.kind, sort: sort ?? old.sort, position: position)
+            pinned: pinned ?? old.pinned, kind: kind ?? old.kind, sort: nextSort, reverse: nextReverse, position: position)
     }
 }
 public struct ReminderList: Codable, Sendable, Equatable {
@@ -606,7 +615,11 @@ public struct SmartListPatch: Codable, Sendable, Equatable {
             color: clear.contains(.color) ? nil : color ?? old.color, icon: clear.contains(.icon) ? nil : icon ?? old.icon,
             match: match ?? old.match, filters: merged)
         try Validation.appearance(name: result.name, color: result.color, icon: result.icon)
-        try Validation.filters(result.filters)
+        // Appearance-only edits preserve opaque filters untouched; touching match or any
+        // filter family still refuses unknown native filters before mutation.
+        if match != nil || !filters.isEmpty || clear.contains(where: { $0.filterFamily != nil }) {
+            try Validation.filters(result.filters)
+        }
         return result
     }
 }

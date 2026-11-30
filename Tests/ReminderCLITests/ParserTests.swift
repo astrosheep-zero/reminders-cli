@@ -129,8 +129,22 @@ struct ParserTests {
         ["find", "--reverse"], ["find", "--section=S", "--no-section"], ["find", "--assignee=me", "--unassigned"],
         ["find", "--parent=P", "--top-level"], ["find", "--subtasks", "--has-parent"], ["find", "--subtasks=false"],
         ["find", "--assignee=me", "--no-assignee"], ["find", "--sort=random"], ["show", "A", "--subtasks=false"],
+        ["lists add", "L", "--reverse"], ["lists add", "L", "--sort=manual", "--reverse"],
+        ["lists edit", "L", "--sort=manual", "--reverse"], ["lists edit", "L", "--reverse=false"],
     ]) func invalidGrammar(_ args: [String]) {
         #expect(throws: Failure.self) { try CLIParser.parse(args) }
+    }
+
+    @Test func listSortDirectionsParseReverseAndNoReverse() throws {
+        var patch = ListPatch(); patch.sort = .due; patch.reverse = true
+        #expect(try operations(["lists add", "Work", "--sort=due", "--reverse"])
+            == [.list(.create(ListFields(name: "Work", sort: .due, reverse: true)))])
+        patch = ListPatch(); patch.reverse = true
+        #expect(try operations(["lists edit", "Work", "--reverse"]) == [.list(.update("Work", patch, clear: []))])
+        patch = ListPatch(); patch.reverse = false
+        #expect(try operations(["lists edit", "Work", "--no-reverse"]) == [.list(.update("Work", patch, clear: []))])
+        patch = ListPatch(); patch.sort = .title; patch.reverse = false
+        #expect(try operations(["lists edit", "Work", "--sort=title", "--no-reverse"]) == [.list(.update("Work", patch, clear: []))])
     }
 
     @Test func edgePositionsParseForEveryContainerAndBatch() throws {

@@ -42,8 +42,8 @@ public final class NativeReminderBackend: ReminderBackend {
         ["implementation:ReminderKit-native", "liveVerification:priorSignedBuildOnly", "reminder:byID,find,create,sparseUpdate,complete,softDelete,restore",
          "catalog:lists,groups,sections,tags,customSmartLists,templates", "fields:dates,recurrence,alerts,location,vehicle,contact,url,images,joinedMemberAssignment",
          "smartFilters:tags,priorities,flagged,listsUnion,anyDate,civilDateRanges,oneDirectionRelativeDate,vehicle,noLocation",
-         "listPosition:writeOnlyDirective",
-         "unsupported:arbitraryTimeFilters,coordinateFreePlaceFilters,overdueOnlyFilter,unknownFilterEdits,clearManualPosition,multipleURLs,multipleRecurrenceRules",
+         "listSort:manual,due,creation,priority,title,direction", "listPosition:writeOnlyDirective",
+         "unsupported:arbitraryTimeFilters,coordinateFreePlaceFilters,overdueOnlyFilter,unknownFilterFamilyEdits,clearManualPosition,multipleURLs,multipleRecurrenceRules",
          "save:localAcceptanceOnly", "deleted:toolOnlyJournal", "permissions:setupOnly"]
     }
     private func serialized<T>(_ body: () throws -> T) throws -> T {
@@ -136,8 +136,8 @@ public final class NativeReminderBackend: ReminderBackend {
         for image in images { _ = try ImageStaging.validate(image) }
         return [operation] + Array(fields.keys) + (images.isEmpty ? [] : ["addImages"])
     }
-    private func rawReminder(_ id: String, concealed: Bool = false, imageBytes: Bool = false) throws -> [String: Any]? {
-        try Translation.object(try store().reminder(id, concealed: concealed, imageBytes: imageBytes))
+    private func rawReminder(_ id: String, concealed: Bool = false) throws -> [String: Any]? {
+        try Translation.object(try store().reminder(id, concealed: concealed))
     }
     private func lookup(_ id: String) throws -> Reminder? {
         guard UUID(uuidString: id) != nil else { return nil } // Core then resolves an exact title.
@@ -150,11 +150,9 @@ public final class NativeReminderBackend: ReminderBackend {
     public func reminder(id: String) throws -> Reminder? { try serialized { try lookup(id) } }
     public func image(reminderID: String, imageID: String) throws -> ImageInput {
         try serialized {
-            guard let raw = try rawReminder(reminderID, imageBytes: true) else { throw Failure(.notFound, "Reminder not found") }
-            let images: [[String: Any]] = try Translation.value(raw, "images")
-            guard let image = images.first(where: { ($0["id"] as? String)?.caseInsensitiveCompare(imageID) == .orderedSame }) else {
-                throw Failure(.notFound, "Image attachment not found")
-            }
+            // The bridge reads only the requested attachment; sibling undownloaded
+            // or oversized images cannot block this export.
+            let image = try store().imageAttachment(imageID, onReminder: reminderID)
             return try ImageInput(fileName: Translation.value(image, "fileName"), contentType: Translation.value(image, "type"), bytes: Translation.value(image, "data"))
         }
     }
@@ -372,7 +370,12 @@ public final class NativeReminderBackend: ReminderBackend {
                     }
                 }
                 if old.fields.recurrence != nil && !old.fields.completed && projected.completed {
-                    guard changed.contains(where: { introduced.contains($0.id.uppercased()) && $0.id.caseInsensitiveCompare(id) != .orderedSame && $0.fields.completed && $0.fields.recurrence == nil && $0.fields.title == projected.title }) else {
+                    // A continuing series introduces a request-owned completed clone; a
+                    // finite series finishing its last occurrence completes in place.
+                    let introducedCopy = changed.contains { $0.id.uppercased() != id.uppercased() && introduced.contains($0.id.uppercased())
+                        && $0.fields.completed && $0.fields.recurrence == nil && $0.fields.title == projected.title }
+                    let completedInPlace = changed.contains { $0.id.caseInsensitiveCompare(id) == .orderedSame && $0.fields.completed }
+                    guard introducedCopy || completedInPlace else {
                         throw Failure(.backend, "Native recurrence save did not expose a request-owned completed-copy receipt")
                     }
                 }

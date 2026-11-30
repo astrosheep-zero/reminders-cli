@@ -108,7 +108,8 @@ struct Arguments {
          "no-location": "has-location", "no-due": "has-due", "no-completed": "completed", "no-flagged": "flagged",
          "no-urgent": "urgent", "no-pinned": "pinned", "no-repeating": "repeating",
          "assignees": "assignee", "no-section": "has-section", "no-assignee": "has-assignee", "unassigned": "has-assignee",
-         "no-parent": "has-parent", "top-level": "has-parent", "no-children": "has-children", "include-subtasks": "subtasks"][flag] ?? flag
+         "no-parent": "has-parent", "top-level": "has-parent", "no-children": "has-children", "include-subtasks": "subtasks",
+         "no-reverse": "reverse"][flag] ?? flag
     }
     mutating func insert(_ flag: String, _ value: BatchValue) throws {
         let key = Self.key(flag), negative = flag.hasPrefix("no-") || flag == "unassigned" || flag == "top-level"

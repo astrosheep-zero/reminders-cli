@@ -868,9 +868,12 @@ struct OperationsTests {
             #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).error?.code == .invalidInput)
             patch = SmartListPatch(); patch.name = "Renamed"
             backend.data.smartLists[0].filters.append(.unknown(key: "future", payload: Data([1])))
-            #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).error?.code == .unsupported)
+            // Appearance-only edits preserve opaque unknown filters.
+            #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).status == .ok)
+            #expect(backend.mutationCalls == 1)
             patch.filters = [.flagged(false)]
             #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).error?.code == .unsupported)
+            #expect(backend.mutationCalls == 1)
             backend.data.smartLists[0].filters = [.flagged(true)]
             patch = SmartListPatch(); patch.match = .any
             backend.preflight = { command in
@@ -880,7 +883,7 @@ struct OperationsTests {
                 }
             }
             #expect(engine.execute(.smartList(.update("Smart", patch, clear: []))).error?.code == .unsupported)
-            #expect(!marked); #expect(backend.mutationCalls == 0)
+            #expect(marked); #expect(backend.mutationCalls == 1)
         }
     }
     @Test func sparseSectionEditResolvesWithinListAndMutatesOnce() throws {

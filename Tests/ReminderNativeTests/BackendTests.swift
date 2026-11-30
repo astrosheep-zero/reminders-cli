@@ -34,9 +34,15 @@ private final class OfflineBridge: RNBridge {
     var afterRestore: (() -> Void)?
     override var lastSavedReminderIDs: [String] { receipt }
     override var lastIntroducedReminderIDs: [String] { introduced }
-    override func reminder(_ identifier: String, concealed: Bool, imageBytes: Bool) throws -> Any {
-        if imageBytes { imageByteReads += 1 }
-        return (concealed ? hidden[identifier] : rows[identifier]) as Any? ?? NSNull()
+    override func reminder(_ identifier: String, concealed: Bool) throws -> Any {
+        (concealed ? hidden[identifier] : rows[identifier]) as Any? ?? NSNull()
+    }
+    override func imageAttachment(_ imageID: String, onReminder reminderID: String) throws -> [String: Any] {
+        imageByteReads += 1
+        let images = (rows[reminderID]?["images"] as? [[String: Any]]) ?? []
+        guard let image = images.first(where: { ($0["id"] as? String)?.caseInsensitiveCompare(imageID) == .orderedSame }),
+              image["data"] != nil else { throw Failure(.notFound, "Image attachment not found") }
+        return image
     }
     override func lists() throws -> [[String: Any]] {
         catalogReads.append(.lists)

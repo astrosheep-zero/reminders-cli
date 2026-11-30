@@ -113,7 +113,10 @@ public enum Validation {
             throw Failure(.invalidInput, "Name must not be empty or contain NUL")
         }
     }
-    static func list(_ fields: ListFields) throws { try appearance(name: fields.name, color: fields.color, icon: fields.icon) }
+    public static func list(_ fields: ListFields) throws {
+        if fields.sort == .manual && fields.reverse { throw Failure(.invalidInput, "Manual list sort cannot be reversed") }
+        try appearance(name: fields.name, color: fields.color, icon: fields.icon)
+    }
     static func appearance(name: String?, color: String?, icon: String?) throws {
         if let name { try self.name(name) }
         if let color {
