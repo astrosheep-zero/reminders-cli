@@ -76,8 +76,13 @@ extension Arguments {
     private mutating func date(_ key: String) throws -> ReminderDate? { try take(key).map(ReminderDate.init(iso8601:)) }
 
     mutating func position() throws -> Position? {
+        let first = try bool("first"), last = try bool("last")
         let before = try take("before"), after = try take("after")
-        guard before == nil || after == nil else { throw invalid("Use --before or --after, not both") }
+        guard first != false, last != false else { throw invalid("Invalid boolean for --first/--last") }
+        let chosen = [first == true ? "first" : nil, last == true ? "last" : nil, before, after].compactMap { $0 }
+        guard chosen.count <= 1 else { throw invalid("Choose at most one of --first, --last, --before, or --after") }
+        if first == true { return .first }
+        if last == true { return .last }
         guard let neighbor = before ?? after else { return nil }
         try Validation.name(neighbor)
         return before == nil ? .after(neighbor) : .before(neighbor)

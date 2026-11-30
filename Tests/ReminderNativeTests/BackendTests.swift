@@ -230,7 +230,8 @@ struct NativeBackendTests {
             #expect(update.0 == child); #expect(update.1 == list)
             #expect(update.2 as NSDictionary == expected as NSDictionary)
         }
-        #expect(throws: Failure.self) { try backend.section(.update(list: list, section: child, patch: SectionPatch())) }
+        // An edge request that resolves to "already at the edge" carries no work.
+        #expect(try backend.section(.update(list: list, section: child, patch: SectionPatch())).affectedIDs == [child])
         #expect(bridge.sectionUpdates.count == 3)
         #expect(bridge.catalogReads.isEmpty)
     }
@@ -386,6 +387,33 @@ struct NativeBackendTests {
             #expect(Set(failure.affectedIDs) == [root, child])
         }
         #expect(bridge.savedIDs == [root, child])
+    }
+    @Test func crossListParentMoveConfirmsEverySubtaskFromOneSave() throws {
+        let bridge = OfflineBridge(), other = "DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD"
+        var parent = row(root); parent["childIDs"] = [child]
+        bridge.rows[root] = parent
+        bridge.rows[child] = row(child, parent: root)
+        bridge.receipt = [root, child]
+        bridge.afterUpdate = {
+            var moved = self.row(self.root); moved["childIDs"] = [self.child]; moved["listID"] = other
+            bridge.rows[self.root] = moved
+            var movedChild = self.row(self.child, parent: self.root); movedChild["listID"] = other
+            bridge.rows[self.child] = movedChild
+        }
+        var patch = ReminderPatch(); patch.listID = .set(other)
+        let result = try backend(bridge).updateReminder(id: root, patch: patch)
+        #expect(bridge.readBatches == [[root, child]])
+        #expect(Set(result.affectedIDs) == [root, child])
+        #expect(bridge.patch["listID"] as? String == other)
+        // A subtask left behind on readback is uncertain, never a silent success.
+        bridge.rows[root] = parent
+        bridge.rows[child] = self.row(child, parent: root)
+        bridge.afterUpdate = {
+            var moved = self.row(self.root); moved["childIDs"] = [self.child]; moved["listID"] = other
+            bridge.rows[self.root] = moved
+        }
+        do { _ = try backend(bridge).updateReminder(id: root, patch: patch); Issue.record("Missing subtask move must be uncertain") }
+        catch let failure as Failure { #expect(failure.code == .outcomeUnknown) }
     }
     @Test func recurringCompletionRequiresCopyFromItsOwnRequest() throws {
         let bridge = OfflineBridge(); var before = row(root)

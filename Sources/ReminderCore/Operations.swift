@@ -60,13 +60,26 @@ public final class Operations: @unchecked Sendable {
             return .image(try backend.image(reminderID: item.id, imageID: image.id))
         case .create(var draft):
             let catalog = try backend.catalog([.lists])
+            let explicitList = !draft.fields.listID.isEmpty, explicitParent = draft.fields.parentID != nil
+            let explicitSection = draft.fields.sectionID != nil
+            let listHint = explicitList ? try resolveList(draft.fields.listID, catalog).id : nil
+            if let parentRef = draft.fields.parentID {
+                let parent = try reminder(parentRef, inList: listHint)
+                draft.fields.parentID = parent.id
+                if !explicitList { draft.fields.listID = parent.fields.listID }
+            }
+            if let pos = draft.fields.position, let neighborRef = pos.neighborID {
+                let scope = explicitList ? listHint : draft.fields.listID.isEmpty ? nil : draft.fields.listID
+                let neighbor = try reminder(neighborRef, inList: scope)
+                draft.fields.position = pos.relative(to: neighbor.id)
+                if !explicitList && !explicitParent { draft.fields.listID = neighbor.fields.listID }
+                if !explicitParent { draft.fields.parentID = neighbor.fields.parentID }
+                if !explicitSection { draft.fields.sectionID = neighbor.fields.sectionID }
+            }
             if draft.fields.listID.isEmpty {
-                if let parent = draft.fields.parentID { draft.fields.listID = try reminder(parent).fields.listID }
-                else {
-                    let defaults = catalog.lists.filter(\.isDefault)
-                    guard defaults.count == 1 else { throw Failure(defaults.isEmpty ? .notFound : .ambiguous, "No unique default list") }
-                    draft.fields.listID = defaults[0].id
-                }
+                let defaults = catalog.lists.filter(\.isDefault)
+                guard defaults.count == 1 else { throw Failure(defaults.isEmpty ? .notFound : .ambiguous, "No unique default list") }
+                draft.fields.listID = defaults[0].id
             }
             try resolveFields(&draft.fields, catalog: catalog)
             try Validation.fields(draft.fields, images: draft.images)
@@ -77,23 +90,61 @@ public final class Operations: @unchecked Sendable {
         case .update(let reference, let version, let patch):
             let current = try reminder(reference)
             try check(current, version)
-            var projected = try patch.applying(to: current.fields)
-            try resolveFields(&projected, catalog: backend.catalog([.lists]))
+            let catalog = try backend.catalog([.lists])
+            var effective = patch
+            var explicitListID: String?
+            if case .set(let listRef) = patch.listID {
+                explicitListID = try resolveList(listRef, catalog).id
+                effective.listID = .set(explicitListID!)
+            }
+            if case .set(let parentRef) = patch.parentID {
+                let parent = try reminder(parentRef, inList: explicitListID)
+                effective.parentID = .set(parent.id)
+                if patch.listID == .absent, !same(parent.fields.listID, current.fields.listID) {
+                    effective.listID = .set(parent.fields.listID)
+                }
+            }
+            if case .set(let pos) = patch.position, let neighborRef = pos.neighborID {
+                let neighbor = try reminder(neighborRef, inList: explicitListID)
+                effective.position = .set(pos.relative(to: neighbor.id))
+                if patch.listID == .absent, patch.parentID == .absent, !same(neighbor.fields.listID, current.fields.listID) {
+                    effective.listID = .set(neighbor.fields.listID)
+                }
+                if patch.parentID == .absent {
+                    effective.parentID = neighbor.fields.parentID.map(Change.set) ?? (current.fields.parentID == nil ? .absent : .clear)
+                }
+                if patch.sectionID == .absent {
+                    effective.sectionID = neighbor.fields.sectionID.map(Change.set)
+                        ?? (same(neighbor.fields.listID, current.fields.listID) && current.fields.sectionID != nil ? .clear : .absent)
+                }
+            }
+            var projected = try effective.applying(to: current.fields)
+            try resolveFields(&projected, catalog: catalog)
             try Validation.fields(projected, images: patch.addImages)
-            var resolved = patch
+            var resolved = effective
             resolved.removeImageIDs = try patch.removeImageIDs.map { id in
                 guard let image = current.images.first(where: { same($0.id, id) }) else { throw Failure(.notFound, "Image to remove not found") }
                 return image.id
             }
+            let movedList = !same(current.fields.listID, projected.listID)
+            if movedList {
+                if effective.assigneeID == .absent, current.fields.assigneeID != nil { resolved.assigneeID = .clear }
+                if effective.parentID == .absent, current.fields.parentID != nil { resolved.parentID = .clear }
+                if effective.sectionID == .absent, current.fields.sectionID != nil { resolved.sectionID = .clear }
+            } else if projected.parentID != nil, current.fields.sectionID != nil, effective.sectionID == .absent {
+                resolved.sectionID = .clear
+            }
+            if case .set = resolved.listID { resolved.listID = .set(projected.listID) }
+            if case .set = resolved.parentID, let id = projected.parentID { resolved.parentID = .set(id) }
+            if case .set = resolved.sectionID { resolved.sectionID = projected.sectionID.map(Change.set) ?? .clear }
+            if case .set = resolved.assigneeID { resolved.assigneeID = projected.assigneeID.map(Change.set) ?? .clear }
+            if case .set = resolved.position { resolved.position = projected.position.map(Change.set) ?? .clear }
             try relationships(projected, current: current)
-            if case .set = patch.listID { resolved.listID = .set(projected.listID) }
-            if case .set = patch.parentID, let id = projected.parentID { resolved.parentID = .set(id) }
-            if case .set = patch.sectionID, let id = projected.sectionID { resolved.sectionID = .set(id) }
-            if case .set = patch.assigneeID, let id = projected.assigneeID { resolved.assigneeID = .set(id) }
-            if case .set = patch.position, let position = projected.position { resolved.position = .set(position) }
+            // Snapshot the whole subtree before a cross-list parent move enters native.
+            let tree = movedList && !current.childIDs.isEmpty ? try deletionTree(current) : nil
             try backend.checkSupport(for: .update(id: current.id, version: version, patch: resolved))
+            for item in tree ?? [current] { try recheck(item) }
             // Still an optimistic read/check/save, not atomic compare-and-swap.
-            try recheck(current)
             return .mutation(try mutate { try backend.updateReminder(id: current.id, patch: resolved) })
         case .complete(let reference, let version, let completed):
             var patch = ReminderPatch(); patch.completed = .set(completed)
@@ -124,11 +175,11 @@ public final class Operations: @unchecked Sendable {
         return matches[0]
     }
     private func resolveList(_ input: String, _ catalog: Catalog) throws -> ReminderList { try resolve(input, catalog.lists, id: \.id, name: \.fields.name) }
-    private func reminder(_ input: String) throws -> Reminder {
+    private func reminder(_ input: String, inList listID: String? = nil) throws -> Reminder {
         // Backend guarantees case-insensitive ID lookup. No whole-account scan is imposed for IDs.
         if let item = try backend.reminder(id: input) { return item }
         if UUID(uuidString: input) != nil { throw Failure(.notFound, "Reminder not found: \(input)") }
-        let matches = try backend.reminders(matchingTitle: input)
+        let matches = try backend.reminders(matchingTitle: input).filter { listID == nil || same($0.fields.listID, listID) }
         guard matches.count == 1 else { throw Failure(matches.isEmpty ? .notFound : .ambiguous, "No unique reminder named \(input)") }
         return matches[0]
     }
@@ -146,7 +197,9 @@ public final class Operations: @unchecked Sendable {
         if let section = fields.sectionID {
             fields.sectionID = try resolve(section, backend.catalog([.sections], listID: list.id).sections, id: \.id, name: \.name).id
         }
-        if let position = fields.position { fields.position = try position.relative(to: reminder(position.neighborID).id) }
+        if let position = fields.position, let neighborID = position.neighborID {
+            fields.position = position.relative(to: try reminder(neighborID).id)
+        }
         if let member = fields.assigneeID {
             let candidates = member == "me" ? list.members.filter(\.isCurrentUser) : list.members
             fields.assigneeID = try resolve(member == "me" && candidates.count == 1 ? candidates[0].id : member,
@@ -154,13 +207,11 @@ public final class Operations: @unchecked Sendable {
         }
     }
     private func relationships(_ fields: ReminderFields, current: Reminder?) throws {
-        if let current, !same(current.fields.listID, fields.listID), !current.childIDs.isEmpty {
-            throw Failure(.invalidInput, "Cannot move a parent with children")
-        }
+        guard fields.parentID == nil || fields.sectionID == nil else { throw Failure(.invalidInput, "Subtasks cannot belong to a section") }
         try validateParent(id: current?.id, parentID: fields.parentID, listID: fields.listID,
                            hasChildren: !(current?.childIDs.isEmpty ?? true))
-        if let position = fields.position {
-            let neighbor = try byID(position.neighborID)
+        if let neighborID = fields.position?.neighborID {
+            let neighbor = try byID(neighborID)
             guard current.map({ !same($0.id, neighbor.id) }) ?? true,
                   same(neighbor.fields.listID, fields.listID), same(neighbor.fields.sectionID, fields.sectionID),
                   same(neighbor.fields.parentID, fields.parentID) else {
@@ -307,22 +358,34 @@ public final class Operations: @unchecked Sendable {
     }
     private func list(_ input: ListAction) throws -> MutationResult {
         let catalog = try backend.catalog([.lists])
-        func resolved(_ original: ListFields, currentID: String? = nil) throws -> ListFields {
+        func resolved(_ original: ListFields, currentID: String? = nil, groupExplicit: Bool = true) throws -> ListFields {
             var f = original; try Validation.list(f)
             if let group = f.groupID { f.groupID = try resolve(group, backend.catalog([.groups]).groups, id: \.id, name: \.name).id }
             if let position = f.position {
-                let neighbor = try resolveList(position.neighborID, catalog)
-                guard neighbor.id != currentID, neighbor.fields.groupID == f.groupID else { throw Failure(.invalidInput, "Invalid list order neighbor") }
-                f.position = position.relative(to: neighbor.id)
+                if let neighborRef = position.neighborID {
+                    let neighbor = try resolveList(neighborRef, catalog)
+                    guard !same(neighbor.id, currentID) else { throw Failure(.invalidInput, "Invalid list order neighbor") }
+                    if groupExplicit {
+                        guard same(neighbor.fields.groupID, f.groupID) else { throw Failure(.invalidInput, "Invalid list order neighbor") }
+                    } else { f.groupID = neighbor.fields.groupID }
+                    f.position = position.relative(to: neighbor.id)
+                } else {
+                    let lane = catalog.lists.filter { same($0.fields.groupID, f.groupID) }
+                    let atEdge = position == .first ? same(lane.first?.id, currentID) : same(lane.last?.id, currentID)
+                    let edge = position == .first ? lane.first { !same($0.id, currentID) } : lane.last { !same($0.id, currentID) }
+                    f.position = atEdge ? nil : edge.map { position == .first ? .before($0.id) : .after($0.id) }
+                }
             }
             return f
         }
         switch input {
         case .create(let f):
-            let fields = try resolved(f)
+            let fields = try resolved(f, groupExplicit: f.groupID != nil)
             return try mutate { try backend.createList(fields) }
         case .update(let name, let patch, let clear):
-            let current = try resolveList(name, catalog), f = try resolved(patch.applying(to: current.fields, clear: clear), currentID: current.id)
+            let current = try resolveList(name, catalog)
+            let f = try resolved(patch.applying(to: current.fields, clear: clear), currentID: current.id,
+                                 groupExplicit: patch.groupID != nil || clear.contains(.groupID))
             return try mutate { try backend.updateList(id: current.id, fields: f) }
         case .delete(let name, _), .clearCompleted(let name, _):
             let id = try resolveList(name, catalog).id
@@ -365,18 +428,24 @@ public final class Operations: @unchecked Sendable {
         let candidates: [Section] = if case .create(_, _, nil) = input { [] }
             else { try backend.catalog([.sections], listID: id).sections.filter { same($0.listID, id) } }
         func sectionID(_ reference: String) throws -> String { try resolve(reference, candidates, id: \.id, name: \.name).id }
-        func ordered(_ position: Position, excluding section: String? = nil) throws -> Position {
-            let neighbor = try sectionID(position.neighborID)
+        func ordered(_ position: Position, excluding section: String? = nil) throws -> Position? {
+            guard let neighborRef = position.neighborID else {
+                let atEdge = position == .first ? same(candidates.first?.id, section) : same(candidates.last?.id, section)
+                guard !atEdge else { return nil }
+                let edge = position == .first ? candidates.first { !same($0.id, section) } : candidates.last { !same($0.id, section) }
+                return edge.map { position == .first ? .before($0.id) : .after($0.id) }
+            }
+            let neighbor = try sectionID(neighborRef)
             guard !same(section, neighbor) else { throw Failure(.invalidInput, "Cannot order section against itself") }
             return position.relative(to: neighbor)
         }
         let action: SectionAction
         switch input {
         case .create(_, let name, let position):
-            action = .create(list: id, name: name, position: try position.map { try ordered($0) })
+            action = .create(list: id, name: name, position: try position.flatMap { try ordered($0) })
         case .update(_, let section, var patch):
             let section = try sectionID(section)
-            patch.position = try patch.position.map { try ordered($0, excluding: section) }
+            patch.position = try patch.position.flatMap { try ordered($0, excluding: section) }
             action = .update(list: id, section: section, patch: patch)
         case .delete(_, let section, _): action = .delete(list: id, section: try sectionID(section), confirmed: true)
         }
@@ -429,7 +498,7 @@ public final class Operations: @unchecked Sendable {
             try Validation.name(name)
         case .section(.create(_, let name, let position)):
             try Validation.name(name)
-            if let position { try Validation.name(position.neighborID) }
+            if let neighborID = position?.neighborID { try Validation.name(neighborID) }
         case .section(.update(_, _, let patch)): try patch.validate()
         case .tag(.rename(_, let name)): try Validation.tags([name])
         case .smartList(.create(let draft)):

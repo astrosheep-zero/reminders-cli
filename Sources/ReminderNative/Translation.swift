@@ -98,7 +98,13 @@ enum Translation {
         let id: String = try value(raw, "id"), after: Bool = try value(raw, "after")
         return after ? .after(id) : .before(id)
     }
-    static func position(_ position: Position) -> [String: Any] { ["id": position.neighborID, "after": position.isAfter] }
+    static func position(_ position: Position) -> [String: Any] {
+        switch position {
+        case .first: ["edge": "first"]
+        case .last: ["edge": "last"]
+        case .before(let id), .after(let id): ["id": id, "after": position.isAfter]
+        }
+    }
     static func reminder(_ raw: [String: Any]) throws -> Reminder {
         let number: Int = try value(raw, "priority")
         guard let priority = priorities.first(where: { $0.value == number })?.key else { throw Failure(.unsupported, "Unknown native priority \(number)") }

@@ -27,9 +27,9 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 - Smart-list date ranges support civil `[from,before)` days and one-direction relative hours/days/weeks/months. Zero, bidirectional, negative and minute ranges refuse. Smart-list priorities exclude `none`; ordinary find permits it.
 - Multiple recurrence rules, weeks-of-year/days-of-year/setPositions, multiple URL attachments and multiple location/vehicle triggers cannot be represented losslessly; reading such a reminder fails `unsupported`.
 - Non-default sort directions not modeled by Core fail `unsupported` on read.
-- Reminder `clear(position)` is unsupported. List `position` is a write-only ordering directive; omission means no reordering.
+- Reminder `clear(position)` is unsupported. List and section `position` are write-only ordering directives; omission means no reordering, and `--first`/`--last` resolve to a concrete edge anchor.
 - A smart list containing unknown native filters is preserved on read but read-only. Every edit, including name-only, refuses as deliberate safety policy.
-- Cross-list parenting, nesting deeper than one level, self-parenting, parent moves with children, and invalid section or neighbor references refuse.
+- Cross-list parenting, nesting deeper than one level, self-parenting, and invalid section or neighbor references refuse. A parent with subtasks moves across lists with its subtree in one save. Subtasks cannot also belong to a section.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
 - No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
 - Ordinary search does not expose scope, assignee, or creation/modification/completion date criteria. Civil due filters use local calendar values; time-zone suffixes are not accepted.

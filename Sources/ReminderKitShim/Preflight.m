@@ -67,9 +67,9 @@ BOOL RNPreflight(NSArray<NSString *> *features, NSError **error) {
             @"addImages": @"REMReminderAttachmentContextChangeItem addImageAttachmentWithURL:width:height:error: @ @ Q Q ^@",
             @"removeImages": @"REMReminderAttachmentContextChangeItem removeAttachment: v @",
             @"assigneeID": @"REMReminderAssignmentContextChangeItem addAssignmentWithAssignee:originator:status: @ @ @ q; REMReminderAssignmentContextChangeItem removeAllAssignments v",
-            @"listID": @"REMListChangeItem addReminderChangeItem: v @; REMReminderSubtaskContextChangeItem addReminderChangeItem: v @",
+            @"listID": @"REMListChangeItem addReminderChangeItem: v @; REMReminderSubtaskContextChangeItem addReminderChangeItem: v @; REMReminderStorage setListID: v @; REMReminderChangeItem removeFromParentReminder v; REMReminderAssignmentContextChangeItem removeAllAssignments v",
             @"position": @"REMListChangeItem insertReminderChangeItem:afterReminderChangeItem: v @ @; REMListChangeItem insertReminderChangeItem:beforeReminderChangeItem: v @ @; "
-                "REMReminderSubtaskContextChangeItem insertReminderChangeItem:afterReminderChangeItem: v @ @; REMReminderSubtaskContextChangeItem insertReminderChangeItem:beforeReminderChangeItem: v @ @",
+                "REMReminderSubtaskContextChangeItem insertReminderChangeItem:afterReminderChangeItem: v @ @; REMReminderSubtaskContextChangeItem insertReminderChangeItem:beforeReminderChangeItem: v @ @; REMList reminderIDsOrdering @",
             @"sectionID": @"REMMembership initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn: @ @ @ B @; REMMemberships initWithMembershipByMemberIdentifier: @ @; REMListSectionContextChangeItem setUnsavedMembershipsOfRemindersInSections: v @",
             @"list.create": @"REMSaveRequest addListWithName:toAccountChangeItem:listObjectID: @ @ @ @",
             @"list.update": @"REMSaveRequest updateList: @ @; REMListStorage setName: v @; REMListStorage setSortingStyle: v @; REMListChangeItem setIsPinned: v B; "

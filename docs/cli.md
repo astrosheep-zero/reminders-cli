@@ -16,7 +16,7 @@ Use `--flag value` or `--flag=value`; use `--` before literal dash-prefixed posi
 - `find --due <date>` matches all-day and timed reminders on a civil day, or an exact local date-time with a time component. Alternatively, use `--due-from <date>` (inclusive), `--due-before <date>` (exclusive), or both in ascending order. A date-only bound is the start of its civil day. Civil values use `YYYY-MM-DD[THH:MM[:SS]]` without a zone. These date flags conflict with `--no-due`.
 - `find --smart-list <id|name>` replaces ordinary search criteria, including priority and civil due flags. It can be combined with `--include-completed`, `--limit` (positive, default 100), or `--offset` (nonnegative, default 0). Ordinary searches also support pagination; exact priority and civil due filters apply before pagination.
 - `show <id|title>...` reads one or more reminders and returns their version tokens. Exact titles resolve through native lookup; ambiguous references fail. Prefer IDs in scripts.
-- `add <title>...` creates one reminder per title, sharing options. Without `--list`, it uses the parent's list if supplied, otherwise the unique default list.
+- `add <title>...` creates one reminder per title, sharing options. Without `--list`, it uses the explicit parent's list, then an explicit `--before`/`--after` neighbor's list and container, otherwise the unique default list. Omitted `--section` and `--parent` likewise follow that neighbor; an explicitly supplied container that contradicts the neighbor fails `invalidInput`.
 - `edit <id|title>` changes only the supplied properties. Use `--title` to change the title, `--clear` to clear values, and `--remove-image <image-id>` to remove attachments. Clearable names: `notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee`. `recurrence`, `alerts`, and `tags` are accepted equivalents for `repeat`, `alert`, and `tag`. You cannot set and clear the same property in one edit.
 - `done <id|title>...`, `undo <id|title>...`, and `delete <id|title>...` complete, uncomplete, and soft-delete. `deleted` lists this tool's journal, not system-wide Recently Deleted. `restore <id>... [--list <list>]` uses the saved or explicitly supplied destination.
 
@@ -32,7 +32,8 @@ reminder done ID1 ID2 --json
 ```
 
 - Use `YYYY-MM-DD` for a date, or `YYYY-MM-DDTHH:MM[:SS]` for floating local time. UTC and offset suffixes (`Z`, `+08:00`) are rejected. JSON uses the same civil forms, with seconds on timed values; read-only timestamps are UTC ISO-8601.
-- `--priority none|low|medium|high`; `--[no-]flagged`, `--[no-]urgent`, and `--[no-]completed`; `--notes`, `--url`, `--parent`, `--section`, `--assignee`, `--before` or `--after`.
+- `--priority none|low|medium|high`; `--[no-]flagged`, `--[no-]urgent`, and `--[no-]completed`; `--notes`, `--url`, `--parent`, `--section`, `--assignee`, and one of `--first`, `--last`, `--before <neighbor>`, `--after <neighbor>`.
+- A reminder move re-anchors itself: changing `--list`, `--section` or `--parent` without an order option drops the old container's neighbor, and a cross-list move also drops the omitted source `--section`, `--assignee` and subtask `--parent`. Moving a parent to another list takes its subtasks with it in one save.
 - `--alert` (also `--alerts`) takes a positive offset such as `30m`, `2h`, `2d`, `1w`, or `1mo`. `--repeat hourly|daily|weekly|monthly|yearly` accepts `--every` (default 1), `--weekdays` (`sun`…`sat`, e.g. `1mon,-1fri`), `--month-days`, `--months`, and either `--count` or `--until YYYY-MM-DD`.
 - Use `--car in|out` or `--place <title> --lat <degrees> --lon <degrees>`, with optional `--radius` (meters), `--when arriving|leaving` (default `arriving`), and `--address`. Use explicit `--contact-phone` and/or `--contact-email` for contact triggers.
 
@@ -40,8 +41,8 @@ reminder done ID1 ID2 --json
 
 Run a family alone to list it, or `catalog` to read all families. Use `--help` after a family and action for exact flags.
 
-- `lists`: `add`, `edit`, `clear-completed`, `delete`; supports color, icon, group, pin, kind, sort, and position. `edit --clear` accepts `color,icon,group`.
-- `sections [--list <list>]`: `add`, `edit`, `delete` require `--list`. `sections add Today --list Work --before Later` creates and orders the section in one native save. `edit` accepts `--name`, `--before`, or `--after`; an anchor must be in that list. Deleting a section retains its reminders.
+- `lists`: `add`, `edit`, `clear-completed`, `delete`; supports color, icon, group, pin, kind, sort, and position via `--first`, `--last`, `--before`, or `--after`. `edit --clear` accepts `color,icon,group`. An omitted `--group` follows the neighbor list's group; an explicit conflicting group fails.
+- `sections [--list <list>]`: `add`, `edit`, `delete` require `--list`. `sections add Today --list Work --before Later` creates and orders the section in one native save. `edit` accepts `--name` and one of `--first`, `--last`, `--before`, `--after`; an anchor must be in that list. `--first`/`--last` resolve to that list's edge, and a section already at that edge is a clean no-op. Deleting a section retains its reminders.
 - `groups`: `add`, `edit <id|name> --name <new-name>`, `delete`. `tags`: `edit <tag> --name <new-name>`, `delete`. For example, `reminder groups edit Personal --name Home` and `reminder tags edit errands --name shopping`.
 - `smart-lists`: `add`, `edit`, `delete`; see the filter flags below.
 - `templates`: `add <name> --from-list <list> [--include-completed]`, `use <id|name> [--name <new-list-name>]`, `delete`.
@@ -87,7 +88,7 @@ reminder image REMINDER_ID IMAGE_ID --out ./photo.jpg --json
 - `find`, `deleted`, `catalog`, `lists`, `sections`, `groups`, `tags`, `smart-lists`, `templates`: no positional keys.
 - Other target operations: `id`. For example, `groups edit` also takes the `name` option.
 
-Other keys are CLI options without `--`. Typed JSON values include strings, numbers for numeric options, booleans for switches, and arrays for multi-value options (strings, or integers for `month-days` and `months`). No nulls, nested objects, or duplicate keys. Use `"yes":true` for confirmation. `"completed":false` or `"no-completed":true` both request the negative switch; `no-due`, `no-location`, `no-flagged`, `no-urgent`, `no-pinned`, and `no-repeating` also accept `true`. Do not send both forms of one switch. Image reads in a batch require `--json`; use standalone `image --out` to save a file.
+Other keys are CLI options without `--`; ordering uses `"first":true`, `"last":true`, `"before":"<neighbor>"`, or `"after":"<neighbor>"`. Typed JSON values include strings, numbers for numeric options, booleans for switches, and arrays for multi-value options (strings, or integers for `month-days` and `months`). No nulls, nested objects, or duplicate keys. Use `"yes":true` for confirmation. `"completed":false` or `"no-completed":true` both request the negative switch; `no-due`, `no-location`, `no-flagged`, `no-urgent`, `no-pinned`, and `no-repeating` also accept `true`. Do not send both forms of one switch. Image reads in a batch require `--json`; use standalone `image --out` to save a file.
 
 ```sh
 reminder batch --json <<'JSON'

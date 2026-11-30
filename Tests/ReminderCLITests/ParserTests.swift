@@ -111,6 +111,8 @@ struct ParserTests {
         ["find", "--flagged", "--no-flagged"], ["find", "--limit=4", "--limit", "5"], ["find", "--completed=false"],
         ["add", "X", "--due=2030-02-03T09:30Z"], ["add", "X", "--due=2030-02-03T09:30+08:00"],
         ["add", "X", "--due=2030-02-29"], ["add", "X", "--before=A", "--after=B"],
+        ["add", "X", "--first", "--last"], ["edit", "A", "--first", "--before=B"],
+        ["edit", "A", "--last", "--after=B"], ["add", "X", "--first=false"], ["add", "X", "--last=false"],
         ["edit", "A", "--lat=3"], ["edit", "A", "--car=in", "--place=X"], ["edit", "A", "--every=2"],
         ["edit", "A", "--repeat=daily", "--count=3", "--until=2030-01-01"], ["image", "R", "I"],
         ["groups", "delete", "G"], ["sections", "delete", "S", "--yes"], ["templates", "add", "T"],
@@ -126,6 +128,29 @@ struct ParserTests {
         ["smart-lists", "edit", "Soon", "--clear=tag,tags"], ["smart-lists", "edit", "Soon", "--clear=due", "--has-due"],
     ]) func invalidGrammar(_ args: [String]) {
         #expect(throws: Failure.self) { try CLIParser.parse(args) }
+    }
+
+    @Test func edgePositionsParseForEveryContainerAndBatch() throws {
+        func patch(_ args: [String]) throws -> ReminderPatch {
+            guard case .update(_, _, let patch) = try operations(args).first else { throw invalid("Expected update") }
+            return patch
+        }
+        for (flag, position): (String, Position) in [("--first", .first), ("--last", .last), ("--before=B", .before("B")), ("--after=B", .after("B"))] {
+            var expected = ReminderPatch(); expected.position = .set(position)
+            #expect(try patch(["edit", "A", flag]) == expected)
+        }
+        var expected = ReminderPatch(); expected.position = .set(.first)
+        #expect(try operations(["add", "X", "--first"]) == [.create(try expected.draft(title: "X"))])
+        var listPatch = ListPatch(); listPatch.position = .last
+        #expect(try operations(["lists", "add", "Work", "--last"]) == [.list(.create(ListFields(name: "Work", position: .last)))])
+        #expect(try operations(["lists", "edit", "Work", "--last"]) == [.list(.update("Work", listPatch))])
+        #expect(try operations(["sections", "add", "Later", "--list=L", "--first"]) ==
+            [.section(.create(list: "L", name: "Later", position: .first))])
+        #expect(try operations(["sections", "edit", "S", "--list=L", "--last"]) ==
+            [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .last)))])
+        // Batch objects use the same switch keys.
+        let batch = try CLIParser.batchCommands(Data(#"[{"op":"add","title":"X","first":true},{"op":"lists edit","id":"Work","last":true}]"#.utf8))
+        #expect(batch == [.create(try expected.draft(title: "X")), .list(.update("Work", listPatch))])
     }
 
     @Test func batchFileAndStdinUseTheSameCommands() throws {
@@ -164,7 +189,8 @@ struct ParserTests {
         #"{"op":"find","no-due":false}"#, #"{"op":"find","no-location":true,"has-location":false}"#,
         #"{"op":"find","completed":true,"complet\u0065d":false}"#,
         #"{"op":"find","flagged":0}"#, #"{"op":"find","limit":true}"#, #"{"op":"find","priority":["high"]}"#,
-        #"{"op":"find","text":null}"#, #"{"op":"find","text":{"value":"x"}}"#])
+        #"{"op":"find","text":null}"#, #"{"op":"find","text":{"value":"x"}}"#, #"{"op":"add","title":"X","first":false}"#,
+        #"{"op":"add","title":"X","first":true,"last":true}"#])
     func batchRejectsInvalidShapesAndSwitches(_ object: String) {
         #expect(throws: Failure.self) { try CLIParser.batchCommands(Data("[\(object)]".utf8)) }
     }

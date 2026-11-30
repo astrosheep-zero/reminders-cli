@@ -20,13 +20,14 @@ enum CLIHelp {
           --list <id|name> --notes <text> --due <date> --start <date> --url <url> --priority none|low|medium|high
           --flagged | --no-flagged; --urgent | --no-urgent; --completed | --no-completed
           --tag / --tags <tag> (repeatable or CSV), --parent <id|title>, --section <id|name>, --assignee <id|name|me>
-          --before <neighbor> | --after <neighbor>; --image <path> (repeatable)
+          --first | --last | --before <neighbor> | --after <neighbor>; --image <path> (repeatable)
+          An omitted --list, --section or --parent follows an explicit --before/--after neighbor.
           --alert / --alerts <offset> (e.g. 30m, 2h, 2d, 1w, 1mo); dates: YYYY-MM-DD[THH:MM[:SS]], no timezone
           --car in|out | --place <title> --lat <deg> --lon <deg> [--radius <meters>] [--when arriving|leaving] [--address <text>]
           --contact-phone <number> and --contact-email <address> (repeatable)
           --repeat hourly|daily|weekly|yearly|monthly [--every <N>] [--weekdays <CSV, e.g. mon,-1fri>] [--month-days <CSV>] [--months <CSV>] [--count <N> | --until <day>]
         """
-    private static let listFlags = "[--color <color>] [--icon <icon>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--before <neighbor> | --after <neighbor>]"
+    private static let listFlags = "[--color <color>] [--icon <icon>] [--group <id|name>] [--pinned | --no-pinned] [--kind standard|groceries] [--sort manual|due|creation|priority|title] [--first | --last | --before <neighbor> | --after <neighbor>]"
     private static let smartFlags = """
           --tag / --tags <tag> (repeatable or CSV), --tag-match all|any (requires tags; default all)
           --priority / --priorities low|medium|high (repeatable or CSV)
@@ -63,6 +64,7 @@ enum CLIHelp {
             tags edit/delete: "tag" (or "id" if tag is absent); image: "id" and "image-id"
             find/deleted/catalog/lists/sections/groups/tags/smart-lists/templates: none
             all other target commands: "id"
+            position options are "first"/"last" (booleans) or "before"/"after" (neighbor text)
           Other keys are CLI flags without --, with string or numeric values and arrays for multi-value options.
           No nulls or nested objects. Boolean switches use true/false; no-completed, no-due, no-location, no-flagged, no-urgent, no-pinned, no-repeating use true.
           A batch containing image requires --json; output is base64, without --out.
@@ -74,8 +76,8 @@ enum CLIHelp {
         "lists edit": ("<id|name> [--name <new-name>] [--clear color,icon,group] " + listFlags, "Work --clear color --pinned"),
         "lists clear-completed": ("<id|name> -y|--yes", "Work -y"), "lists delete": ("<id|name> -y|--yes", "Work -y"),
         "sections": ("[--list <list>] | add | edit | delete", "--list Work"),
-        "sections add": ("<name> --list <list> [--before <neighbor> | --after <neighbor>]", "Today --list Work --before Later"),
-        "sections edit": ("<id|name> --list <list> [--name <new-name>] [--before <neighbor> | --after <neighbor>]", "Today --list Work --before Later"),
+        "sections add": ("<name> --list <list> [--first | --last | --before <neighbor> | --after <neighbor>]", "Top --list Work --first"),
+        "sections edit": ("<id|name> --list <list> [--name <new-name>] [--first | --last | --before <neighbor> | --after <neighbor>]", "Today --list Work --last"),
         "sections delete": ("<id|name> --list <list> -y|--yes", "Today --list Work -y"),
         "groups": ("[add | edit | delete]", ""), "groups add": ("<name>", "Personal"),
         "groups edit": ("<id|name> --name <new-name>", "Old --name New"), "groups delete": ("<id|name> -y|--yes", "Old -y"),

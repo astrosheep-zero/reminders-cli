@@ -95,9 +95,16 @@ private final class MemoryBackend: ReminderBackend {
     func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
         try begin()
         patches.append(patch)
-        items[id]!.fields = try patch.applying(to: items[id]!.fields)
+        let old = items[id]!.fields
+        items[id]!.fields = try patch.applying(to: old)
         items[id]!.images.removeAll { patch.removeImageIDs.contains($0.id) }
-        return MutationResult(affectedIDs: [id], reminders: [items[id]!])
+        var moved = [id]
+        let listID = items[id]!.fields.listID
+        if listID.caseInsensitiveCompare(old.listID) != .orderedSame {
+            // A cross-list parent move carries its subtree in the same save.
+            for child in items[id]!.childIDs { items[child]?.fields.listID = listID; moved.append(child) }
+        }
+        return MutationResult(affectedIDs: moved, reminders: moved.compactMap { items[$0] })
     }
     func deleteReminders(ids: [String]) throws -> MutationResult {
         deleteCalls.append(ids); try beforeDelete?(); try begin()
@@ -169,8 +176,7 @@ struct OperationsTests {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.title = .set("Edited")
-            let version = try backend.items["R1"]!.version()
-            #expect(engine.execute(.update(id: "R1", version: version, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
             #expect(backend.catalogScopes == [[.lists]])
             backend.catalogScopes = []
             #expect(engine.execute(.catalog(.lists)).status == .ok)
@@ -286,8 +292,7 @@ struct OperationsTests {
             #expect(backend.catalogScopes == [[.lists], [.sections]]); #expect(backend.sectionLists == ["L1"])
             backend.catalogScopes = []; backend.sectionLists = []
             var patch = ReminderPatch(); patch.sectionID = .set("Second")
-            let version = try backend.items["R1"]!.version()
-            #expect(engine.execute(.update(id: "R1", version: version, patch: patch)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
             #expect(backend.catalogScopes == [[.lists], [.sections]]); #expect(backend.sectionLists == ["L1"])
         }
     }
@@ -420,11 +425,10 @@ struct OperationsTests {
             let engine = Operations(backend: backend, journalURL: url)
             var patch = ReminderPatch(); patch.notes = .set("changed")
             #expect(engine.execute(.update(id: "R1", version: "old", patch: patch)).error?.code == .conflict)
-            let version = try backend.items["R1"]!.version()
             backend.lookup = { id in
                 if backend.lookupCount == 3 { backend.items[id]?.fields.alerts = [EarlyAlert(before: 5, unit: .minutes)] }
             }
-            #expect(engine.execute(.update(id: "R1", version: version, patch: patch)).error?.code == .conflict)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .conflict)
             #expect(backend.mutationCalls == 0)
         }
     }
@@ -504,7 +508,7 @@ struct OperationsTests {
             #expect(engine.execute(.complete(id: "R1", version: try backend.items["R1"]!.version(), completed: true)).status == .ok)
             #expect(backend.items["R1"]!.fields.completed)
             patch.title = .clear
-            #expect(engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: patch)).error?.code == .invalidInput)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .invalidInput)
         }
     }
     @Test func testParentMoveSectionAndNeighborRestrictions() throws {
@@ -516,16 +520,155 @@ struct OperationsTests {
             }
             #expect(try update { $0.parentID = .set("R1") } == .invalidInput)
             backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "P", listID: "L2"))
+            // An omitted list follows the explicit parent instead of refusing.
+            #expect(try update { $0.parentID = .set("P") } == nil)
+            #expect(backend.items["R1"]!.fields.listID == "L2")
+            #expect(backend.items["R1"]!.fields.parentID == "P")
+            backend.items["P"]!.fields.parentID = "TOP"
             #expect(try update { $0.parentID = .set("P") } == .invalidInput)
-            backend.items["P"]!.fields.listID = "L1"; backend.items["P"]!.fields.parentID = "TOP"
-            #expect(try update { $0.parentID = .set("P") } == .invalidInput)
+            backend.items["P"]!.fields.parentID = nil
+            backend.items["R1"]!.fields.parentID = nil
             backend.items["R1"]!.childIDs = ["C"]
-            #expect(try update { $0.listID = .set("L2") } == .invalidInput)
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "C", listID: "L2", parentID: "R1"))
+            // A parent crosses lists with its subtree in one request.
+            #expect(try update { $0.listID = .set("L1") } == nil)
+            #expect(backend.patches.last?.listID == .set("L1"))
             backend.items["R1"]!.childIDs = []
             #expect(try update { $0.sectionID = .set("not-real") } == .notFound)
-            backend.items["P"]!.fields.parentID = nil; backend.items["P"]!.fields.sectionID = "S1"
-            #expect(try update { $0.position = .set(.after("P")) } == .invalidInput)
+            backend.items["P"]!.fields.listID = "L1"
+            backend.items["R1"]!.fields.listID = "L1"
+            #expect(try update { $0.position = .set(.after("P")) } == nil)
+            // A neighbor's section is adopted when no section flag is given.
+            backend.items["P"]!.fields.sectionID = "S1"
+            backend.items["R1"]!.fields.sectionID = nil
+            #expect(try update { $0.position = .set(.after("P")) } == nil)
+            #expect(backend.patches.last?.sectionID == .set("S1"))
+            #expect(try update { $0.sectionID = .set("Second"); $0.position = .set(.after("P")) } == .invalidInput)
             #expect(try update { $0.sectionID = .set("First"); $0.position = .set(.after("P")) } == nil)
+        }
+    }
+    @Test func containerMovesDropStaleNeighborsAndSourceAddresses() throws {
+        try fixture { backend, url in
+            backend.items["N"] = Reminder(id: "N", fields: ReminderFields(title: "Neighbor", listID: "L1", sectionID: "S1"))
+            backend.items["R1"]!.fields.sectionID = "S1"
+            backend.items["R1"]!.fields.assigneeID = "M1"
+            backend.items["R1"]!.fields.position = .after("N")
+            let engine = Operations(backend: backend, journalURL: url)
+            var patch = ReminderPatch(); patch.listID = .set("L2")
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            let moved = try #require(backend.items["R1"])
+            #expect(moved.fields.listID == "L2")
+            #expect(moved.fields.sectionID == nil && moved.fields.assigneeID == nil)
+            // The old container's neighbor is never replayed, so empty destinations cannot deadlock.
+            #expect(moved.fields.position == nil)
+            #expect(backend.patches.last?.assigneeID == .clear)
+            #expect(backend.patches.last?.sectionID == .clear)
+            #expect(backend.patches.last?.position == .absent)
+            // Leaving a subtask for another list drops the source parent too.
+            backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L2"))
+            backend.items["R1"]!.fields.parentID = "P"
+            patch.listID = .set("L1")
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(backend.items["R1"]?.fields.parentID == nil)
+            #expect(backend.patches.last?.parentID == .clear)
+            // An explicit clear-only container move stays a clean single update.
+            backend.items["R1"]!.fields.sectionID = "S1"
+            var clear = ReminderPatch(); clear.sectionID = .clear
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: clear)).status == .ok)
+            #expect(backend.items["R1"]?.fields.sectionID == nil)
+        }
+    }
+    @Test func neighborAdoptionFillsOmittedContainersAndRejectsConflicts() throws {
+        try fixture { backend, url in
+            backend.data.sections.append(Section(id: "S3", name: "Other", listID: "L2"))
+            backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L2"))
+            backend.items["N"] = Reminder(id: "N", fields: ReminderFields(title: "Neighbor", listID: "L2", parentID: "P"))
+            let engine = Operations(backend: backend, journalURL: url)
+            var draft = ReminderDraft(fields: ReminderFields(title: "New", listID: ""))
+            draft.fields.position = .before("Neighbor")
+            #expect(engine.execute(.create(draft)).status == .ok)
+            #expect(backend.items["created"]?.fields.listID == "L2")
+            #expect(backend.items["created"]?.fields.parentID == "P")
+            #expect(backend.items["created"]?.fields.position == .before("N"))
+            // Explicit containers that contradict the neighbor still refuse.
+            draft.fields.listID = "L1"
+            draft.fields.position = .before("N")
+            #expect(engine.execute(.create(draft)).error?.code == .invalidInput)
+            draft.fields.listID = ""
+            draft.fields.sectionID = "S3"
+            #expect(engine.execute(.create(draft)).error?.code == .invalidInput)
+            draft.fields.sectionID = nil
+            draft.fields.position = .before("Neighbor")
+            // Title lookup is scoped to the known list instead of grabbing a namesake.
+            backend.items["N2"] = Reminder(id: "N2", fields: ReminderFields(title: "Neighbor", listID: "L1"))
+            var scoped = ReminderDraft(fields: ReminderFields(title: "Scoped", listID: "L1"))
+            scoped.fields.position = .after("Neighbor")
+            #expect(engine.execute(.create(scoped)).status == .ok)
+            #expect(backend.items["created"]?.fields.listID == "L1")
+            #expect(backend.items["created"]?.fields.parentID == nil)
+            #expect(backend.items["created"]?.fields.position == .after("N2"))
+            // An edit adopts the neighbor's list, parent and section in one patch.
+            backend.items["N3"] = Reminder(id: "N3", fields: ReminderFields(title: "Sibling", listID: "L2", parentID: "P"))
+            backend.items["R1"]!.fields.listID = "L1"
+            var patch = ReminderPatch(); patch.position = .set(.after("Sibling"))
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(backend.patches.last?.listID == .set("L2"))
+            #expect(backend.patches.last?.parentID == .set("P"))
+            #expect(backend.patches.last?.position == .set(.after("N3")))
+        }
+    }
+    @Test func edgePositioningCoversRemindersListsAndSections() throws {
+        try fixture { backend, url in
+            let engine = Operations(backend: backend, journalURL: url)
+            var draft = ReminderDraft(fields: ReminderFields(title: "New", listID: ""))
+            draft.fields.position = .first
+            #expect(engine.execute(.create(draft)).status == .ok)
+            #expect(backend.items["created"]?.fields.position == .first)
+            var patch = ReminderPatch(); patch.position = .set(.last)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(backend.patches.last?.position == .set(.last))
+            // Lists turn an edge into an explicit anchor inside the same group lane.
+            var listPatch = ListPatch(); listPatch.position = .first
+            #expect(engine.execute(.list(.update("Work", listPatch))).status == .ok)
+            #expect(backend.listUpdates.last?.1.position == .before("L1"))
+            listPatch.position = .last
+            #expect(engine.execute(.list(.update("Inbox", listPatch))).status == .ok)
+            #expect(backend.listUpdates.last?.1.position == .after("L2"))
+            // Already at that edge, or no lane to anchor to: a clean no-op.
+            #expect(engine.execute(.list(.update("Work", listPatch))).status == .ok)
+            #expect(backend.listUpdates.last?.1.position == nil)
+            backend.data.lists = []
+            #expect(engine.execute(.list(.create(ListFields(name: "Only", position: .first)))).status == .ok)
+            #expect(backend.actions.last == .list(.create(ListFields(name: "Only"))))
+            backend.data.lists = [ReminderList(id: "L1", fields: ListFields(name: "Inbox"), isDefault: true),
+                                  ReminderList(id: "L2", fields: ListFields(name: "Work"))]
+            #expect(engine.execute(.section(.create(list: "L1", name: "Top", position: .first))).status == .ok)
+            #expect(backend.actions.last == .section(.create(list: "L1", name: "Top", position: .before("S1"))))
+            #expect(engine.execute(.section(.create(list: "L1", name: "Bottom", position: .last))).status == .ok)
+            #expect(backend.actions.last == .section(.create(list: "L1", name: "Bottom", position: .after("S2"))))
+            #expect(engine.execute(.section(.update(list: "L1", section: "S1", patch: SectionPatch(position: .first)))).status == .ok)
+            #expect(backend.actions.last == .section(.update(list: "L1", section: "S1", patch: SectionPatch())))
+            #expect(engine.execute(.section(.update(list: "L1", section: "s2", patch: SectionPatch(position: .last)))).status == .ok)
+            #expect(backend.actions.last == .section(.update(list: "L1", section: "S2", patch: SectionPatch())))
+        }
+    }
+    @Test func crossListParentMoveSnapshotsEverySubtaskBeforeOneSave() throws {
+        try fixture { backend, url in
+            backend.items["R1"]!.childIDs = ["C"]
+            backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L1", parentID: "R1"))
+            let engine = Operations(backend: backend, journalURL: url)
+            var patch = ReminderPatch(); patch.listID = .set("L2")
+            backend.lookup = { id in
+                if id == "C", backend.lookupCount >= 3 { backend.items["C"]?.fields.title = "Changed child" }
+            }
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).error?.code == .conflict)
+            #expect(backend.mutationCalls == 0)
+            backend.lookup = nil
+            backend.lookupCount = 0
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: patch)).status == .ok)
+            #expect(backend.patches.last?.listID == .set("L2"))
+            #expect(backend.items["C"]?.fields.listID == "L2")
+            #expect(backend.mutationCalls == 1)
         }
     }
     @Test func testRecurrenceCivilDateRichFieldsAndBytesRoundTrip() throws {
@@ -880,10 +1023,10 @@ struct OperationsTests {
             #expect(sparse.notes == .absent); #expect(sparse.flagged == .set(true))
             #expect(throws: (any Error).self) { try JSONDecoder().decode(ReminderPatch.self, from: Data("{\"notes\":null}".utf8)) }
             let engine = Operations(backend: backend, journalURL: url)
-            #expect(engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: sparse)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: sparse)).status == .ok)
             #expect(backend.patches == [sparse])
             #expect(backend.patches[0].recurrence == .absent); #expect(backend.patches[0].position == .absent)
-            #expect(engine.execute(.update(id: "R1", version: try backend.items["R1"]!.version(), patch: sparse)).status == .ok)
+            #expect(engine.execute(.update(id: "R1", version: nil, patch: sparse)).status == .ok)
             #expect(backend.patches.last?.flagged == .set(true)) // set-to-same remains explicit intent
         }
     }

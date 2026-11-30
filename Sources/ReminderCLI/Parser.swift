@@ -99,7 +99,7 @@ enum CLIParser {
 struct Arguments {
     private(set) var positionals: [String]
     private var values: [String: [BatchValue]] = [:]
-    private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes"]
+    private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes", "first", "last"]
     static func key(_ flag: String) -> String {
         ["tags": "tag", "exclude-tags": "exclude-tag", "alerts": "alert", "priorities": "priority", "lists": "list",
          "no-location": "has-location", "no-due": "has-due", "no-completed": "completed", "no-flagged": "flagged",

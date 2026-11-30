@@ -176,20 +176,31 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
     }
 }
 public enum Position: Codable, Sendable, Equatable {
-    case before(String), after(String)
-    public var neighborID: String { switch self { case .before(let id), .after(let id): id } }
-    public var isAfter: Bool { if case .after = self { true } else { false } }
-    func relative(to id: String) -> Position { isAfter ? .after(id) : .before(id) }
+    case first, last, before(String), after(String)
+    public var neighborID: String? { switch self { case .before(let id), .after(let id): id; case .first, .last: nil } }
+    public var isAfter: Bool { switch self { case .after, .last: true; case .before, .first: false } }
+    func relative(to id: String) -> Position {
+        switch self { case .before(_): .before(id); case .after(_): .after(id); case .first, .last: self }
+    }
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: TagKey.self), id = try c.decode(String.self, forKey: .value)
-        switch try c.decode(String.self, forKey: .kind) {
-        case "before": self = .before(id)
-        case "after": self = .after(id)
+        let c = try decoder.container(keyedBy: TagKey.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "first", "last":
+            guard !c.contains(.value) else { throw Failure(.invalidInput, "Edge position takes no value") }
+            self = kind == "first" ? .first : .last
+        case "before": self = try .before(c.decode(String.self, forKey: .value))
+        case "after": self = try .after(c.decode(String.self, forKey: .value))
         default: throw Failure(.invalidInput, "Unknown position")
         }
     }
     public func encode(to encoder: Encoder) throws {
-        try encoder.tagged(isAfter ? "after" : "before", neighborID)
+        switch self {
+        case .first: try encoder.tagged("first")
+        case .last: try encoder.tagged("last")
+        case .before(let id): try encoder.tagged("before", id)
+        case .after(let id): try encoder.tagged("after", id)
+        }
     }
 }
 
@@ -271,7 +282,7 @@ public struct Reminder: Codable, Sendable, Equatable {
             ($0.day.rawValue, $0.ordinal ?? 0) < ($1.day.rawValue, $1.ordinal ?? 0)
         }
         canonical.fields.alerts.sort { ($0.unit.rawValue, $0.before) < ($1.unit.rawValue, $1.before) }
-        canonical.fields.position = fields.position.map { $0.relative(to: $0.neighborID.lowercased()) }
+        canonical.fields.position = fields.position.map { pos in pos.neighborID.map { pos.relative(to: $0.lowercased()) } ?? pos }
         canonical.images = images.map { image in var copy = image; copy.id = image.id.lowercased(); return copy }
             .sorted { ($0.id, $0.fileName, $0.contentType, $0.byteCount) < ($1.id, $1.fileName, $1.contentType, $1.byteCount) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -310,6 +321,10 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
     }
     public func applying(to old: ReminderFields) throws -> ReminderFields {
         guard title != .clear, listID != .clear else { throw Failure(.invalidInput, "Title and list cannot be cleared") }
+        func same(_ a: String?, _ b: String?) -> Bool {
+            guard let a, let b else { return a == b }
+            return a.caseInsensitiveCompare(b) == .orderedSame
+        }
         var f = old
         f.title = title.applying(to: f.title) ?? ""; f.listID = listID.applying(to: f.listID) ?? ""
         f.notes = notes.applying(to: f.notes); f.due = due.applying(to: f.due)
@@ -323,6 +338,17 @@ public struct ReminderPatch: Codable, Sendable, Equatable {
         f.tags = tags.applying(to: f.tags, cleared: []) ?? []
         f.parentID = parentID.applying(to: f.parentID); f.sectionID = sectionID.applying(to: f.sectionID)
         f.position = position.applying(to: f.position); f.assigneeID = assigneeID.applying(to: f.assigneeID)
+        // A container move drops the old container's address fields and its neighbor.
+        if !same(f.listID, old.listID), !old.listID.isEmpty {
+            if sectionID == .absent { f.sectionID = nil }
+            if assigneeID == .absent { f.assigneeID = nil }
+            if parentID == .absent { f.parentID = nil }
+        }
+        if f.parentID != nil, sectionID == .absent { f.sectionID = nil }
+        if position == .absent,
+           !same(f.listID, old.listID) || !same(f.sectionID, old.sectionID) || !same(f.parentID, old.parentID) {
+            f.position = nil
+        }
         return f
     }
 }

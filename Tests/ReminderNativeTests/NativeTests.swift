@@ -56,6 +56,20 @@ struct ReminderNativeTests {
         patch.position = .clear
         failure(.unsupported) { _ = try Translation.patch(patch) }
     }
+    @Test func positionEdgesEncodeAsTagsAndTranslateToNativeEdges() throws {
+        for (position, json): (Position, [String: Any]) in [(.first, ["kind": "first"]), (.last, ["kind": "last"]),
+            (.before("N"), ["kind": "before", "value": "N"]), (.after("N"), ["kind": "after", "value": "N"])] {
+            let data = try JSONEncoder().encode(position)
+            let object = try JSONSerialization.jsonObject(with: data)
+            #expect(object as? NSDictionary == json as NSDictionary)
+            let decoded = try JSONDecoder().decode(Position.self, from: data)
+            #expect(decoded == position)
+        }
+        #expect(throws: Failure.self) { try JSONDecoder().decode(Position.self, from: Data(#"{"kind":"first","value":"N"}"#.utf8)) }
+        #expect(Translation.position(.first) as NSDictionary == ["edge": "first"] as NSDictionary)
+        #expect(Translation.position(.last) as NSDictionary == ["edge": "last"] as NSDictionary)
+        #expect(Translation.position(.after("N")) as NSDictionary == ["id": "N", "after": true] as NSDictionary)
+    }
     @Test func creationLiftsAllPresentFieldsThroughTheRealSparseTranslator() throws {
         let due = ReminderDate.localDateTime(CalendarDate(2030, 2, 3), hour: 9, minute: 30, second: 0)
         let fields = ReminderFields(title: "T", listID: listID, notes: "", due: due, start: .date(CalendarDate(2030, 2, 2)),

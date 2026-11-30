@@ -103,7 +103,7 @@ public final class NativeReminderBackend: ReminderBackend {
             case .section(.create(_, _, let position)):
                 features = position == nil ? ["section.create"] : ["section.create", "section.move"]
             case .section(.update(_, _, let patch)):
-                try patch.validate()
+                // Core already validated the submitted patch; edge resolution can empty it.
                 if patch.name != nil { features.append("section.rename") }
                 if patch.position != nil { features.append("section.move") }
             case .section(.delete): features = ["section.delete"]
@@ -297,6 +297,18 @@ public final class NativeReminderBackend: ReminderBackend {
             return try saveReminder(changes: Translation.patch(patch), images: patch.addImages, existingIDs: Set(old.images.map(\.id)), save: { native, fields in
                 try native.updateReminder(id, changes: fields); return id
             }, confirm: { changed, introduced in
+                if !Self.same(old.fields.listID, projected.listID) && !old.childIDs.isEmpty {
+                    guard let parent = changed.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }),
+                          old.childIDs.allSatisfy({ child in parent.childIDs.contains { $0.caseInsensitiveCompare(child) == .orderedSame } }) else {
+                        throw Failure(.backend, "Cross-list parent move did not preserve subtask relationships")
+                    }
+                    for childID in old.childIDs {
+                        guard let child = changed.first(where: { $0.id.caseInsensitiveCompare(childID) == .orderedSame }),
+                              Self.same(child.fields.listID, projected.listID), Self.same(child.fields.parentID, id) else {
+                            throw Failure(.backend, "Cross-list parent move did not preserve subtask relationships")
+                        }
+                    }
+                }
                 if old.fields.recurrence != nil && !old.fields.completed && projected.completed {
                     guard changed.contains(where: { introduced.contains($0.id.uppercased()) && $0.id.caseInsensitiveCompare(id) != .orderedSame && $0.fields.completed && $0.fields.recurrence == nil && $0.fields.title == projected.title }) else {
                         throw Failure(.backend, "Native recurrence save did not expose a request-owned completed-copy receipt")
@@ -397,6 +409,8 @@ public final class NativeReminderBackend: ReminderBackend {
                 var changes: [String: Any] = [:]
                 if let name = patch.name { changes["name"] = name }
                 if let position = patch.position { changes["position"] = Translation.position(position) }
+                // An edge request that resolves to "already at the edge" carries no work.
+                guard !changes.isEmpty else { return MutationResult(affectedIDs: [id]) }
                 try native.updateSection(id, list: list, changes: changes); return MutationResult(affectedIDs: [id])
             case .delete(let list, let id, let confirmed):
                 guard confirmed else { throw Failure(.invalidInput, "Section deletion needs confirmation") }

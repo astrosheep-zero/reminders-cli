@@ -12,23 +12,33 @@ private final class FixtureBackend: ReminderBackend {
     var removed: [String: Reminder] = [:]
     func checkSupport(for command: Command) throws {}
     func catalog(_ scopes: Set<CatalogScope>, listID: String?) throws -> Catalog {
-        Catalog(lists: [ReminderList(id: "fixture-list", fields: ListFields(name: "Inbox"), isDefault: true)])
+        Catalog(lists: [ReminderList(id: "fixture-list", fields: ListFields(name: "Inbox"), isDefault: true),
+                        ReminderList(id: "fixture-list-2", fields: ListFields(name: "Work"))])
     }
     func reminder(id: String) throws -> Reminder? { calls.append(id); return items[id] }
     func reminders(matchingTitle: String) throws -> [Reminder] { items.values.filter { $0.fields.title == matchingTitle } }
     func createReminder(_ draft: ReminderDraft) throws -> MutationResult {
         let id = draft.fields.title
         items[id] = Reminder(id: id, fields: draft.fields)
-        return try saved(id)
+        return try saved([id])
     }
     func updateReminder(id: String, patch: ReminderPatch) throws -> MutationResult {
-        items[id]!.fields = try patch.applying(to: items[id]!.fields)
-        return try saved(id)
+        let old = items[id]!.fields
+        items[id]!.fields = try patch.applying(to: old)
+        var moved = [id]
+        let listID = items[id]!.fields.listID
+        if listID.caseInsensitiveCompare(old.listID) != .orderedSame {
+            for child in items[id]!.childIDs {
+                items[child]?.fields.listID = listID
+                moved.append(child)
+            }
+        }
+        return try saved(moved)
     }
-    private func saved(_ id: String) throws -> MutationResult {
-        saves.append(id)
-        if failSave == id { throw Failure(.backend, "Save acknowledgement lost", affectedIDs: [id]) }
-        return MutationResult(affectedIDs: [id], reminders: [items[id]!])
+    private func saved(_ ids: [String]) throws -> MutationResult {
+        saves.append(contentsOf: ids)
+        if let failSave, ids.contains(failSave) { throw Failure(.backend, "Save acknowledgement lost", affectedIDs: ids) }
+        return MutationResult(affectedIDs: ids, reminders: ids.compactMap { items[$0] })
     }
     func restorableState(id: String) throws -> RestorableState { removed[id] == nil ? .active : .restorable }
     func deleteReminders(ids: [String]) throws -> MutationResult {
@@ -37,7 +47,7 @@ private final class FixtureBackend: ReminderBackend {
     }
     func restoreReminder(id: String, listID: String, knownChildIDs: [String], parentID: String?) throws -> MutationResult {
         items[id] = removed.removeValue(forKey: id)
-        return try saved(id)
+        return try saved([id])
     }
 }
 
@@ -135,6 +145,18 @@ struct CompositionTests {
         #expect(try transport(worker.execute(restore) {}, restore, marked: true).exitStatus == 0)
         #expect(backend.items["A"] != nil)
         #expect(try DeletionJournal(url: worker.journalURL).read().isEmpty)
+    }
+    @Test func crossListParentMoveSavesTheSubtreeOnce() throws {
+        let backend = FixtureBackend()
+        backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "P", listID: "fixture-list"), childIDs: ["C"])
+        backend.items["C"] = Reminder(id: "C", fields: ReminderFields(title: "C", listID: "fixture-list", parentID: "P"))
+        let edit = try request(["edit", "P", "--list=Work"])
+        let output = try transport(composition(backend).execute(edit) {}, edit, marked: true)
+        #expect(output.exitStatus == 0)
+        #expect(backend.saves == ["P", "C"])
+        #expect(backend.items["P"]?.fields.listID == "fixture-list-2")
+        #expect(backend.items["C"]?.fields.listID == "fixture-list-2")
+        #expect(output.result?.mutation?.affectedIDs == ["P", "C"])
     }
     @Test func doctorAndSetupDoNotOpenWorkerBackend() throws {
         var worker = composition(FixtureBackend())

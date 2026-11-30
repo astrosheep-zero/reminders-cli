@@ -122,6 +122,7 @@ static id CacheValue(NSMutableDictionary *cache, id key, id value) {
     return value;
 }
 static BOOL SameID(NSString *a, NSString *b) { return a && b && [a caseInsensitiveCompare:b] == NSOrderedSame; }
+static BOOL SameOptional(NSString *a, NSString *b) { return (a == nil && b == nil) || SameID(a, b); }
 static NSUUID *ParseUUID(id value) {
     return [value isKindOfClass:NSString.class] ? [[NSUUID alloc] initWithUUIDString:value] : nil;
 }
@@ -886,7 +887,42 @@ static void RemoveAlarms(id change, BOOL (^matches)(id)) {
 static id SubtaskContext(id request, id parent) {
     return O(O1(request, "updateReminder:", parent), "subtaskContext");
 }
-- (void)applyReminder:(NSDictionary *)fields change:(id)change list:(id)list request:(id)request {
+// Edge placement reads the target lane out of the persisted manual order and
+// inserts against the first item already sitting there. A lone item is a no-op.
+- (void)placeAtEdge:(NSString *)edge fields:(NSDictionary *)fields change:(id)change reminder:(id)reminder
+               list:(id)list target:(id)target request:(id)request {
+    BOOL first = [edge isEqualToString:@"first"];
+    if (!first && ![edge isEqualToString:@"last"]) Refuse(RNErrorInvalidInput, @"Invalid edge position");
+    id effectiveParentID;
+    if (fields[@"parentID"]) effectiveParentID = Nullable(fields[@"parentID"]);
+    else if (reminder && SameID(ObjectID(target), ObjectID(list))) effectiveParentID = ID(O(reminder, "parentReminderID"));
+    else effectiveParentID = nil;
+    NSString *effectiveSectionID = nil;
+    if (!effectiveParentID) {
+        if (fields[@"sectionID"]) effectiveSectionID = Nullable(fields[@"sectionID"]);
+        else if (reminder && SameID(ObjectID(target), ObjectID(list))) effectiveSectionID = [self sectionIDForReminder:reminder];
+    }
+    id order = O(target, "reminderIDsOrdering");
+    NSArray *objects = [order isKindOfClass:NSOrderedSet.class] ? [order array] : order;
+    if (![objects isKindOfClass:NSArray.class]) objects = @[]; // An unranked list has no lane yet.
+    NSArray *sequence = first ? objects : [[objects reverseObjectEnumerator] allObjects];
+    id match = nil;
+    for (id objectID in sequence) {
+        NSString *identifier = Required(ID(objectID), @"Ordered reminder ID");
+        // Compare the pre-save reminder: this save may already have reparented the change item.
+        id candidate = SameID(identifier, ObjectID(change)) ? reminder : [self rawReminder:identifier concealed:NO];
+        if (!candidate || [self isConcealed:candidate]) continue;
+        if (!SameOptional(ID(O(candidate, "parentReminderID")), effectiveParentID)) continue;
+        if (!SameOptional([self sectionIDForReminder:candidate], effectiveSectionID)) continue;
+        match = candidate;
+        break;
+    }
+    if (!match || SameID(ObjectID(match), ObjectID(change))) return;
+    id container = effectiveParentID ? SubtaskContext(request, [self existingReminder:effectiveParentID]) : O1(request, "updateList:", target);
+    V2(container, first ? "insertReminderChangeItem:beforeReminderChangeItem:" : "insertReminderChangeItem:afterReminderChangeItem:",
+        change, O1(request, "updateReminder:", match));
+}
+- (void)applyReminder:(NSDictionary *)fields change:(id)change reminder:(id)reminder list:(id)list request:(id)request {
     if (fields[@"title"]) V1(change, "setTitleAsString:", fields[@"title"]);
     if (fields[@"notes"]) V1(change, "setNotesAsString:", Nullable(fields[@"notes"]));
     if (fields[@"priority"]) {
@@ -916,6 +952,7 @@ static id SubtaskContext(id request, id parent) {
         if (parent && !SameID(ID(O(parent, "listID")), ObjectID(target))) Refuse(RNErrorInvalidInput, @"Parent must be in target list");
         if (parent && O(parent, "parentReminderID")) Refuse(RNErrorInvalidInput, @"Subtasks cannot contain subtasks");
         if (SameID(parentID, ObjectID(change))) Refuse(RNErrorInvalidInput, @"Self parenting is forbidden");
+        if (!parent && reminder && O(reminder, "parentReminderID")) V(change, "removeFromParentReminder");
         id container = parent ? SubtaskContext(request, parent) : O1(request, "updateList:", target);
         V1(container, "addReminderChangeItem:", change);
     }
@@ -982,11 +1019,16 @@ static id SubtaskContext(id request, id parent) {
     }
     NSDictionary *position = fields[@"position"];
     if (position) {
-        id neighbor = [self existingReminder:position[@"id"]];
-        if (!SameID(ID(O(neighbor, "listID")), ObjectID(target)) || SameID(ObjectID(neighbor), ObjectID(change))) Refuse(RNErrorInvalidInput, @"Invalid reminder neighbor");
-        id parentID = O(neighbor, "parentReminderID");
-        id container = parentID ? SubtaskContext(request, [self existingReminder:ID(parentID)]) : O1(request, "updateList:", target);
-        V2(container, [position[@"after"] boolValue] ? "insertReminderChangeItem:afterReminderChangeItem:" : "insertReminderChangeItem:beforeReminderChangeItem:", change, O1(request, "updateReminder:", neighbor));
+        NSString *edge = position[@"edge"];
+        if (edge) {
+            [self placeAtEdge:edge fields:fields change:change reminder:reminder list:list target:target request:request];
+        } else {
+            id neighbor = [self existingReminder:position[@"id"]];
+            if (!SameID(ID(O(neighbor, "listID")), ObjectID(target)) || SameID(ObjectID(neighbor), ObjectID(change))) Refuse(RNErrorInvalidInput, @"Invalid reminder neighbor");
+            id parentID = O(neighbor, "parentReminderID");
+            id container = parentID ? SubtaskContext(request, [self existingReminder:ID(parentID)]) : O1(request, "updateList:", target);
+            V2(container, [position[@"after"] boolValue] ? "insertReminderChangeItem:afterReminderChangeItem:" : "insertReminderChangeItem:beforeReminderChangeItem:", change, O1(request, "updateReminder:", neighbor));
+        }
     }
     if (fields[@"completed"]) {
         SB(request, "setCloneCompletedRecurrentRemindersAtSave:", YES);
@@ -997,19 +1039,27 @@ static id SubtaskContext(id request, id parent) {
     return [self creating:^id(id request) {
         id list = [self list:listID];
         id change = Required(O2(request, "addReminderWithTitle:toListChangeItem:", title, O1(request, "updateList:", list)), @"Create reminder");
-        [self applyReminder:changes change:change list:list request:request];
+        [self applyReminder:changes change:change reminder:nil list:list request:request];
         return change;
     } error:error];
 }
 - (BOOL)updateReminder:(NSString *)identifier changes:(NSDictionary *)changes error:(NSError **)error {
     return [self guardBool:^{
         id reminder = [self existingReminder:identifier], list = [self list:ID(O(reminder, "listID"))], request = [self request];
+        id parentChange = O1(request, "updateReminder:", reminder);
+        [self applyReminder:changes change:parentChange reminder:reminder list:list request:request];
         if (changes[@"listID"] && !SameID(changes[@"listID"], ObjectID(list))) {
+            // A parent crosses lists with its subtree in this one request, never in looped saves.
             id context = O(reminder, "subtaskContext");
             NSArray *children = context ? Fetch(context, "fetchRemindersWithError:") : @[];
-            if (children.count) Refuse(RNErrorInvalidInput, @"Cannot move a parent with children");
+            id target = [self list:changes[@"listID"]];
+            for (id child in children) {
+                id childChange = O1(request, "updateReminder:", child);
+                V1(childChange, "setListID:", O(target, "objectID"));
+                V(O(childChange, "assignmentContext"), "removeAllAssignments");
+                V1(SubtaskContext(request, reminder), "addReminderChangeItem:", childChange);
+            }
         }
-        [self applyReminder:changes change:O1(request, "updateReminder:", reminder) list:list request:request];
         [self commit:request];
     } error:error];
 }
