@@ -116,6 +116,7 @@ public final class NativeReminderBackend: ReminderBackend {
             case .find(let query):
                 features = [query.smartList == nil ? "reminder.find" : "smart.find"]
                 if !(query.tags ?? []).isEmpty || !(query.excludeTags ?? []).isEmpty { features.append("tags.read") }
+            case .show(_, _): break
             default: break
             }
             if !features.isEmpty { try preflight(features) }
@@ -194,7 +195,10 @@ public final class NativeReminderBackend: ReminderBackend {
             try Validation.query(query)
             if let smart = query.smartList {
                 let ids = try store().contents(ofSmartList: smart, includeCompleted: query.includeCompleted)
-                return try readReminders(identifiers: Array(ids.dropFirst(query.offset).prefix(query.limit)))
+                guard query.sort != nil else { return try readReminders(identifiers: Array(ids.dropFirst(query.offset).prefix(query.limit))) }
+                let hydrated = try readReminders(identifiers: ids)
+                return Array(Self.sortReminders(hydrated, by: query.sort, reverse: query.reverse)
+                    .dropFirst(query.offset).prefix(query.limit))
             }
             var criteria: [[String: Any]] = []
             if let text = query.text {
@@ -216,8 +220,9 @@ public final class NativeReminderBackend: ReminderBackend {
             let offset = postFilter ? 0 : query.offset
             func page(_ candidates: [Reminder]) -> [Reminder] {
                 guard postFilter else { return candidates }
-                let matches = candidates.lazy.filter { self.matchesPostFilter($0, query: query) }
-                return Array(matches.dropFirst(query.offset).prefix(query.limit))
+                let matches = candidates.filter { self.matchesPostFilter($0, query: query) }
+                return Array(Self.sortReminders(matches, by: query.sort, reverse: query.reverse)
+                    .dropFirst(query.offset).prefix(query.limit))
             }
             if !(query.tags ?? []).isEmpty || !(query.excludeTags ?? []).isEmpty {
                 let ids = try store().reminderIDs(withIncludedTags: query.tags ?? [], excludedTags: query.excludeTags ?? [], matchAll: query.tagMatch != .any)
@@ -231,9 +236,12 @@ public final class NativeReminderBackend: ReminderBackend {
             return try page(store().searchReminders(criteria: criteria, limit: limit, offset: offset).map(Translation.reminder))
         }
     }
-    // REMSiriSearch has no verified exact priority or civil date predicates.
+    // REMSiriSearch has no verified exact priority, civil date, section, assignment or hierarchy predicates.
     private func needsPostFilter(_ query: ReminderQuery) -> Bool {
         query.priority != nil || query.due != nil || query.dueFrom != nil || query.dueBefore != nil
+            || query.section != nil || query.hasSection != nil || !(query.assignees ?? []).isEmpty
+            || query.hasAssignee != nil || query.parent != nil || query.hasParent != nil || query.hasChildren != nil
+            || query.sort != nil
     }
     private func matchesPostFilter(_ item: Reminder, query: ReminderQuery) -> Bool {
         let fields = item.fields
@@ -242,7 +250,61 @@ public final class NativeReminderBackend: ReminderBackend {
         if let due = query.due, due.hasTime, fields.due != due { return false }
         if let from = query.dueFrom, !(fields.due.map { $0 >= from } ?? false) { return false }
         if let before = query.dueBefore, !(fields.due.map { $0 < before } ?? false) { return false }
+        if let section = query.section, !Self.same(fields.sectionID, section) { return false }
+        if let hasSection = query.hasSection, (fields.sectionID != nil) != hasSection { return false }
+        if let assignees = query.assignees, !assignees.isEmpty,
+           !(fields.assigneeID.map { id in assignees.contains { Self.same($0, id) } } ?? false) { return false }
+        if let hasAssignee = query.hasAssignee, (fields.assigneeID != nil) != hasAssignee { return false }
+        if let parent = query.parent, !Self.same(fields.parentID, parent) { return false }
+        if let hasParent = query.hasParent, (fields.parentID != nil) != hasParent { return false }
+        if let hasChildren = query.hasChildren, (!item.childIDs.isEmpty) != hasChildren { return false }
         return true
+    }
+    /// Stable order with the original native order preserved on ties. Missing
+    /// optional keys always sort after present keys, even when `reverse` is set.
+    private static func sortReminders(_ items: [Reminder], by sort: QuerySort?, reverse: Bool) -> [Reminder] {
+        guard let sort else { return items }
+        return items.enumerated().sorted { lhs, rhs in
+            switch compare(lhs.element, rhs.element, by: sort, reverse: reverse) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame: return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+    private static func compare(_ lhs: Reminder, _ rhs: Reminder, by sort: QuerySort, reverse: Bool) -> ComparisonResult {
+        switch sort {
+        case .due: return optional(lhs.fields.due, rhs.fields.due, ascending: !reverse, before: { $0 < $1 })
+        case .start: return optional(lhs.fields.start, rhs.fields.start, ascending: !reverse, before: { $0 < $1 })
+        case .creation: return optional(lhs.creationDate, rhs.creationDate, ascending: !reverse, before: { $0 < $1 })
+        case .modified: return optional(lhs.lastModifiedDate, rhs.lastModifiedDate, ascending: reverse, before: { $0 < $1 })
+        case .priority:
+            let left = rank(lhs.fields.priority), right = rank(rhs.fields.priority)
+            guard left != right else { return .orderedSame }
+            let result: ComparisonResult = left > right ? .orderedAscending : .orderedDescending
+            return reverse ? flipped(result) : result
+        case .title:
+            let result = lhs.fields.title.localizedStandardCompare(rhs.fields.title)
+            return reverse ? flipped(result) : result
+        }
+    }
+    /// `nil` keys sort after present keys regardless of direction.
+    private static func optional<T>(_ lhs: T?, _ rhs: T?, ascending: Bool, before: (T, T) -> Bool) -> ComparisonResult {
+        switch (lhs, rhs) {
+        case (nil, nil): return .orderedSame
+        case (nil, _): return .orderedDescending
+        case (_, nil): return .orderedAscending
+        case (let left?, let right?):
+            if !before(left, right) && !before(right, left) { return .orderedSame }
+            let result: ComparisonResult = before(left, right) ? .orderedAscending : .orderedDescending
+            return ascending ? result : flipped(result)
+        }
+    }
+    private static func flipped(_ result: ComparisonResult) -> ComparisonResult {
+        switch result { case .orderedAscending: .orderedDescending; case .orderedDescending: .orderedAscending; case .orderedSame: .orderedSame }
+    }
+    private static func rank(_ priority: Priority) -> Int {
+        switch priority { case .high: 3; case .medium: 2; case .low: 1; case .none: 0 }
     }
     private static func same(_ lhs: String?, _ rhs: String?) -> Bool {
         switch (lhs, rhs) { case (nil, nil): true; case (.some(let a), .some(let b)): a.caseInsensitiveCompare(b) == .orderedSame; default: false }

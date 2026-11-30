@@ -146,4 +146,21 @@ struct DoctorAndTextTests {
         #expect(receipt["kind"] as? String == "image" && receipt["bytes"] == nil)
         #expect(receipt["savedPath"] as? String == url.path)
     }
+    @Test func structuralHelpAndMultiTargetShowDedup() throws {
+        let findHelp = try CLIHelp.text("find")
+        for flag in ["--section", "--no-section", "--assignee", "--unassigned", "--has-assignee",
+                     "--parent", "--top-level", "--subtasks", "--has-children", "--no-children", "--sort", "--reverse"] {
+            #expect(findHelp.contains(flag))
+        }
+        #expect(try CLIHelp.text("show").contains("--include-subtasks"))
+        let item = Reminder(id: "R", fields: ReminderFields(title: "Task", listID: "L"))
+        let twin = Reminder(id: "r", fields: ReminderFields(title: "Task", listID: "L"))
+        let child = Reminder(id: "C", fields: ReminderFields(title: "Child", listID: "L", parentID: "R"))
+        let items: [BatchItemResult] = [
+            BatchItem(index: 0, status: .ok, result: .reminders([item]), error: nil, warnings: [], mutated: false),
+            BatchItem(index: 1, status: .ok, result: .reminders([twin, child]), error: nil, warnings: [], mutated: false)
+        ]
+        let output = try Presentation.output(.operations(items: items, totalCount: 2, batchMode: false))
+        #expect(output.result?.reminders?.map(\.reminder.id) == ["R", "C"])
+    }
 }

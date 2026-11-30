@@ -27,7 +27,7 @@ public enum TemplateAction: Codable, Sendable, Equatable {
 }
 public enum Command: Codable, Sendable, Equatable {
     case find(ReminderQuery)
-    case show(String)
+    case show(String, includeSubtasks: Bool = false)
     case create(ReminderDraft)
     case update(id: String, version: String?, patch: ReminderPatch)
     case complete(id: String, version: String?, completed: Bool)

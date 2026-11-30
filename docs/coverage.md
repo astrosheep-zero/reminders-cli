@@ -6,7 +6,7 @@ This is a feature reference, not a certification of native or account-specific b
 
 All families below are exposed by the [CLI](cli.md). `setup` is the only command that can prompt for access.
 
-- Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority and civil due day, local time or range filters before pagination. Smart-list search is a separate mode. Show and update use direct by-ID lookup and native title-equals resolution. Ambiguous names refuse.
+- Reminders: find, show, create, edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority, civil due day/local time/range, section, shared-assignee, and parent/child hierarchy filters before pagination, and deterministic pre-pagination sorting by due, start, priority, creation, modified or title. Smart-list search is a separate mode that also accepts sorting. Show and update use direct by-ID lookup and native title-equals resolution; `show --subtasks` appends active subtasks without duplicate rows. Ambiguous names refuse.
 - Reminder fields: title, notes, URL, priority, flagged, urgent, completion, tags, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
 - Lists: enumeration with default marker and joined members, create, sparse edit, delete, clear-completed, appearance, grouping, pin, grocery kind, sort and ordering.
 - Groups: enumerate, add, `edit --name`, delete. Nonempty group deletion refuses.
@@ -17,7 +17,7 @@ All families below are exposed by the [CLI](cli.md). `setup` is the only command
 - Soft deletion and recovery: journaled intent before save, known root/children and saved parent evidence, strict restore readback. Scope is `toolOnly`, never all-system Recently Deleted. No permanent purge.
 - Diagnostics: `doctor` inspects bundle metadata and the static signature without prompting; the sentinel read runs only when full access is already granted.
 
-The CLI projects typed results into JSON with a `kind` discriminator, flat reminder/list records, and civil ISO date strings. Core owns the reusable field values and validation; Native owns search execution, including pre-pagination matching of exact priority and civil due filters. CLI presentation adds version and mutation count to the public records and maps failure codes to exit statuses. Text reads include details below each reminder summary. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
+The CLI projects typed results into JSON with a `kind` discriminator, flat reminder/list records, and civil ISO date strings. Core owns the reusable field values and validation; Native owns search execution, including pre-pagination matching of exact priority, civil due, section, assignment and hierarchy filters and pre-pagination sorting. CLI presentation adds version and mutation count to the public records and maps failure codes to exit statuses. Text reads include details below each reminder summary. Sparse edits distinguish absent, set, and explicit clear. `--expect-version` is optional for single-target reminder mutations; the final optimistic snapshot recheck is not an atomic cross-device compare-and-swap. Multi-target commands and `batch` share one worker and stop at the first failed or unknown item without rolling back earlier saves.
 
 ## Intentional refusals and unsupported native shapes
 
@@ -32,7 +32,7 @@ A missing selector or account capability fails `unsupported` explicitly; it neve
 - Cross-list parenting, nesting deeper than one level, self-parenting, and invalid section or neighbor references refuse. A parent with subtasks moves across lists with its subtree in one save. Subtasks cannot also belong to a section.
 - Deleting a nonempty group refuses. Deleting a section retains its reminders.
 - No invitations, permanent purge, broad cleanup, account selection, or generic native RPC is exposed.
-- Ordinary search does not expose scope, assignee, or creation/modification/completion date criteria. Civil due filters use local calendar values; time-zone suffixes are not accepted.
+- Ordinary search does not expose scope or creation/modification/completion date range predicates; it can sort by creation or modification date, and missing dates sort last. Civil due filters use local calendar values; time-zone suffixes are not accepted.
 
 ## Images and permissions
 

@@ -23,6 +23,19 @@ extension Arguments {
         query.due = try date("due")
         query.dueFrom = try date("due-from")
         query.dueBefore = try date("due-before")
+        query.section = try take("section")
+        query.hasSection = try bool("has-section")
+        let assignees = try many("assignee")
+        query.assignees = assignees.isEmpty ? nil : assignees
+        query.hasAssignee = try bool("has-assignee")
+        query.parent = try take("parent")
+        let subtasks = try bool("subtasks"), hasParent = try bool("has-parent")
+        guard subtasks == nil || hasParent == nil else { throw invalid("Use --subtasks or --has-parent/--no-parent/--top-level, not both") }
+        guard subtasks != false else { throw invalid("Invalid boolean for --subtasks") }
+        query.hasParent = subtasks == true ? true : hasParent
+        query.hasChildren = try bool("has-children")
+        query.sort = try typed("sort", QuerySort.init(rawValue:))
+        query.reverse = try bool("reverse") ?? false
         query.limit = try int("limit") ?? query.limit
         query.offset = try int("offset") ?? query.offset
         return query

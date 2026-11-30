@@ -371,6 +371,7 @@ public struct ReminderDraft: Codable, Sendable, Equatable {
     }
 }
 public enum SearchMatching: String, Codable, Sendable, Equatable { case exact, prefix, word }
+public enum QuerySort: String, Codable, Sendable, Equatable { case due, start, priority, creation, modified, title }
 public struct ReminderQuery: Codable, Sendable, Equatable {
     public var text: String?
     public var matching: SearchMatching?
@@ -388,6 +389,10 @@ public struct ReminderQuery: Codable, Sendable, Equatable {
     public var hasDueDate: Bool?
     public var priority: Priority?
     public var due: ReminderDate?, dueFrom: ReminderDate?, dueBefore: ReminderDate?
+    public var section: String?, hasSection: Bool?
+    public var assignees: [String]?, hasAssignee: Bool?
+    public var parent: String?, hasParent: Bool?, hasChildren: Bool?
+    public var sort: QuerySort?, reverse: Bool = false
     public var limit: Int = 100
     public var offset: Int = 0
     public init() {}

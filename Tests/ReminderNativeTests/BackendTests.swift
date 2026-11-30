@@ -430,4 +430,94 @@ struct NativeBackendTests {
         do { _ = try backend(bridge).updateReminder(id: root, patch: patch); Issue.record("No copy evidence must be uncertain") }
         catch let failure as Failure { #expect(failure.code == .outcomeUnknown) }
     }
+    @Test func structuralPostFiltersMatchSectionAssignmentAndHierarchy() throws {
+        let bridge = OfflineBridge(), backend = backend(bridge)
+        var parent = row(root); parent["childIDs"] = [child]
+        var childRow = row(child, parent: root); childRow["sectionID"] = "S1"; childRow["assigneeID"] = "M1"
+        var other = row(list); other["sectionID"] = "S2"
+        bridge.queryRows = [parent, childRow, other]
+        var q = ReminderQuery(); q.section = "s1"
+        #expect(try backend.find(q).map(\.id) == [child])
+        #expect(bridge.searchPage?.0 == Int(Int32.max) && bridge.searchPage?.1 == 0)
+        q = ReminderQuery(); q.hasSection = true
+        #expect(try backend.find(q).map(\.id) == [child, list])
+        q = ReminderQuery(); q.assignees = ["m1"]
+        #expect(try backend.find(q).map(\.id) == [child])
+        q = ReminderQuery(); q.hasAssignee = false
+        #expect(try backend.find(q).map(\.id) == [root, list])
+        q = ReminderQuery(); q.parent = root
+        #expect(try backend.find(q).map(\.id) == [child])
+        q = ReminderQuery(); q.hasParent = true
+        #expect(try backend.find(q).map(\.id) == [child])
+        q = ReminderQuery(); q.hasChildren = true
+        #expect(try backend.find(q).map(\.id) == [root])
+        q = ReminderQuery(); q.hasChildren = false
+        #expect(try backend.find(q).map(\.id) == [child, list])
+    }
+    @Test func sortingIsStableNilLastAndAppliedBeforePagination() throws {
+        let bridge = OfflineBridge(), backend = backend(bridge)
+        func dated(_ id: String, _ month: Int, _ day: Int) -> [String: Any] {
+            var item = row(id); item["dueDateComponents"] = DateComponents(year: 2030, month: month, day: day); return item
+        }
+        bridge.queryRows = [row(list), dated(child, 2, 1), dated(root, 1, 1)]
+        var q = ReminderQuery(); q.sort = .due
+        #expect(try backend.find(q).map(\.id) == [root, child, list])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [child, root, list])
+        q = ReminderQuery(); q.sort = .due; q.limit = 1; q.offset = 1
+        #expect(try backend.find(q).map(\.id) == [child]); #expect(bridge.searchPage?.0 == Int(Int32.max))
+        bridge.queryRows = [dated(root, 5, 1), dated(list, 5, 1), dated(child, 5, 1)]
+        q = ReminderQuery(); q.sort = .due
+        #expect(try backend.find(q).map(\.id) == [root, list, child])
+        bridge.queryRows = [row(root), row(child), row(list)]
+        bridge.queryRows[0]["startDateComponents"] = DateComponents(year: 2030, month: 3, day: 1)
+        bridge.queryRows[1]["startDateComponents"] = DateComponents(year: 2030, month: 1, day: 1)
+        q = ReminderQuery(); q.sort = .start
+        #expect(try backend.find(q).map(\.id) == [child, root, list])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [root, child, list])
+    }
+    @Test func priorityCreationModifiedAndTitleDirectionsAreDeterministic() throws {
+        let bridge = OfflineBridge(), backend = backend(bridge)
+        bridge.queryRows = [row(root), row(child), row(list)]
+        bridge.queryRows[0]["priority"] = 0; bridge.queryRows[1]["priority"] = 5; bridge.queryRows[2]["priority"] = 1
+        var q = ReminderQuery(); q.sort = .priority
+        #expect(try backend.find(q).map(\.id) == [list, child, root])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [root, child, list])
+        bridge.queryRows = [row(root), row(child), row(list)]
+        bridge.queryRows[0]["creationDate"] = Date(timeIntervalSince1970: 300)
+        bridge.queryRows[1]["creationDate"] = Date(timeIntervalSince1970: 100)
+        bridge.queryRows[2]["creationDate"] = Date(timeIntervalSince1970: 200)
+        q = ReminderQuery(); q.sort = .creation
+        #expect(try backend.find(q).map(\.id) == [child, list, root])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [root, list, child])
+        bridge.queryRows = [row(root), row(child), row(list)]
+        bridge.queryRows[0]["lastModifiedDate"] = Date(timeIntervalSince1970: 100)
+        bridge.queryRows[1]["lastModifiedDate"] = Date(timeIntervalSince1970: 300)
+        q = ReminderQuery(); q.sort = .modified
+        #expect(try backend.find(q).map(\.id) == [child, root, list])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [root, child, list])
+        bridge.queryRows = [row(root, title: "beta"), row(child, title: "Alpha"), row(list, title: "gamma")]
+        q = ReminderQuery(); q.sort = .title
+        #expect(try backend.find(q).map(\.id) == [child, root, list])
+        q.reverse = true
+        #expect(try backend.find(q).map(\.id) == [list, root, child])
+    }
+    @Test func sortedSmartListHydratesEveryIDBeforeSlicing() throws {
+        let bridge = OfflineBridge(), backend = backend(bridge)
+        bridge.smartIDs = [root, child, list]
+        var slow = row(root), fast = row(child), middle = row(list)
+        slow["dueDateComponents"] = DateComponents(year: 2030, month: 3, day: 1)
+        fast["dueDateComponents"] = DateComponents(year: 2030, month: 1, day: 1)
+        middle["dueDateComponents"] = DateComponents(year: 2030, month: 2, day: 1)
+        bridge.queryRows = [slow, fast, middle]
+        var q = ReminderQuery(); q.smartList = root; q.sort = .due; q.limit = 2; q.offset = 1
+        #expect(try backend.find(q).map(\.id) == [list, root])
+        #expect(bridge.readBatches.last == [root, child, list])
+        q.sort = nil; q.offset = 1; q.limit = 1
+        #expect(try backend.find(q).map(\.id) == [child]); #expect(bridge.readBatches.last == [child])
+    }
 }

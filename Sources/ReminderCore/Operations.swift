@@ -50,10 +50,55 @@ public final class Operations: @unchecked Sendable {
             let id = try list.map { try resolveList($0, backend.catalog([.lists])).id }
             return .catalog(try backend.catalog([scope], listID: id), scope: scope)
         case .find(var query):
-            if let list = query.list { query.list = try resolveList(list, backend.catalog([.lists])).id }
+            let listsCatalog = query.list != nil || !(query.assignees ?? []).isEmpty ? try backend.catalog([.lists]) : nil
             if let smart = query.smartList { query.smartList = try resolve(smart, backend.catalog([.smartLists]).smartLists, id: \.id, name: \.name).id }
+            if let list = query.list { query.list = try resolveList(list, listsCatalog!).id }
+            if let parentRef = query.parent {
+                let parent = try reminder(parentRef, inList: query.list)
+                if let listID = query.list, !same(parent.fields.listID, listID) { throw Failure(.notFound, "No unique match for \(parentRef)") }
+                query.parent = parent.id
+                if query.list == nil { query.list = parent.fields.listID }
+            }
+            if let sectionRef = query.section {
+                let sections = try backend.catalog([.sections], listID: query.list).sections
+                let candidates = query.list.map { listID in sections.filter { same($0.listID, listID) } } ?? sections
+                let section = try resolve(sectionRef, candidates, id: \.id, name: \.name)
+                query.section = section.id
+                if query.list == nil { query.list = section.listID }
+            }
+            if let rawAssignees = query.assignees, !rawAssignees.isEmpty {
+                let candidateLists = query.list.map { listID in listsCatalog!.lists.filter { same($0.id, listID) } } ?? listsCatalog!.lists
+                var matched: [(listID: String, memberID: String)] = []
+                for raw in rawAssignees {
+                    if raw == "me" {
+                        let members = candidateLists.flatMap { list in list.members.filter(\.isCurrentUser).map { (list.id, $0.id) } }
+                        if members.isEmpty && query.list != nil { throw Failure(.notFound, "No unique match for me") }
+                        matched += members.map { (listID: $0.0, memberID: $0.1) }
+                        continue
+                    }
+                    var found = false
+                    for list in candidateLists {
+                        let byID = list.members.filter { same($0.id, raw) }
+                        let byName = byID.isEmpty ? list.members.filter { $0.name == raw } : byID
+                        guard byName.count <= 1 else { throw Failure(.ambiguous, "No unique match for \(raw)") }
+                        if let member = byName.first { matched.append((list.id, member.id)); found = true }
+                    }
+                    guard found else { throw Failure(.notFound, "No unique match for \(raw)") }
+                }
+                var seen = Set<String>()
+                let memberIDs = matched.map(\.memberID).filter { seen.insert($0.lowercased()).inserted }
+                if memberIDs.isEmpty { return .reminders([]) }
+                query.assignees = memberIDs
+                if query.list == nil {
+                    let listIDs = Set(matched.map { $0.listID.lowercased() })
+                    if listIDs.count == 1 { query.list = matched[0].listID }
+                }
+            }
             return .reminders(try backend.find(query))
-        case .show(let reference): return .reminders([try reminder(reference)])
+        case .show(let reference, let includeSubtasks):
+            let item = try reminder(reference)
+            guard includeSubtasks, !item.childIDs.isEmpty else { return .reminders([item]) }
+            return .reminders([item] + (try item.childIDs.map(byID)))
         case .image(let reference, let imageID):
             let item = try reminder(reference)
             guard let image = item.images.first(where: { same($0.id, imageID) }) else { throw Failure(.notFound, "Image not found") }
@@ -508,7 +553,7 @@ public final class Operations: @unchecked Sendable {
         case .list(.delete(_, let yes)), .list(.clearCompleted(_, let yes)), .group(.delete(_, let yes)),
              .section(.delete(_, _, let yes)), .tag(.delete(_, let yes)), .smartList(.delete(_, let yes)), .template(.delete(_, let yes)):
             guard yes else { throw Failure(.invalidInput, "Explicit confirmation required") }
-        case .show, .restore, .deleted, .image, .template(.use(_, nil)): break
+        case .show(_, _), .restore, .deleted, .image, .template(.use(_, nil)): break
         }
     }
 }

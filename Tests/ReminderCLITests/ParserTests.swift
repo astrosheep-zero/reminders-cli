@@ -126,6 +126,9 @@ struct ParserTests {
         ["smart-lists", "add", "Soon", "--no-due", "--due-in=1w"], ["smart-lists", "add", "Soon", "--due-in=5m"],
         ["smart-lists", "add", "Soon", "--due=2030-01-01T00:00"], ["smart-lists", "add", "Soon", "--no-location", "--car=in"],
         ["smart-lists", "edit", "Soon", "--clear=tag,tags"], ["smart-lists", "edit", "Soon", "--clear=due", "--has-due"],
+        ["find", "--reverse"], ["find", "--section=S", "--no-section"], ["find", "--assignee=me", "--unassigned"],
+        ["find", "--parent=P", "--top-level"], ["find", "--subtasks", "--has-parent"], ["find", "--subtasks=false"],
+        ["find", "--assignee=me", "--no-assignee"], ["find", "--sort=random"], ["show", "A", "--subtasks=false"],
     ]) func invalidGrammar(_ args: [String]) {
         #expect(throws: Failure.self) { try CLIParser.parse(args) }
     }
@@ -218,5 +221,29 @@ struct ParserTests {
         let invocation = try CLIParser.parse(["image", "R", "I", "--out=\(jpeg.path)"])
         #expect(invocation.imageOut == jpeg.path)
         #expect(invocation.request == .worker(.operations([.image(reminderID: "R", imageID: "I")], batchMode: false)))
+    }
+    @Test func structuralFindFlagsAndSubtaskShowParse() throws {
+        guard case .find(let query) = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane",
+            "--has-parent", "--has-children", "--sort=due", "--reverse"]).first else { Issue.record("Expected query"); return }
+        #expect(query.section == "Today" && query.hasSection == nil)
+        #expect(query.assignees == ["me", "Doe, Jane"])
+        #expect(query.hasParent == true && query.hasChildren == true)
+        #expect(query.sort == .due && query.reverse)
+        guard case .find(let subtasks) = try operations(["find", "--subtasks"]).first else { Issue.record("Expected query"); return }
+        #expect(subtasks.hasParent == true)
+        guard case .find(let topLevel) = try operations(["find", "--top-level", "--unassigned", "--no-children"]).first else { Issue.record("Expected query"); return }
+        #expect(topLevel.hasParent == false && topLevel.hasAssignee == false && topLevel.hasChildren == false)
+        guard case .find(let negative) = try operations(["find", "--no-section", "--has-assignee"]).first else { Issue.record("Expected query"); return }
+        #expect(negative.hasSection == false && negative.hasAssignee == true)
+        #expect(try operations(["show", "A", "--subtasks"]) == [.show("A", includeSubtasks: true)])
+        #expect(try operations(["show", "A", "--include-subtasks"]) == [.show("A", includeSubtasks: true)])
+        #expect(try operations(["show", "A"]) == [.show("A")])
+        #expect(try operations(["show", "A", "B"]) == [.show("A"), .show("B")])
+    }
+    @Test func batchStructuralFiltersAndSubtaskShow() throws {
+        let input = #"[{"op":"find","section":"Today","assignee":["me","Doe, Jane"],"top-level":true,"has-children":true,"sort":"title","reverse":true},{"op":"show","id":"R","include-subtasks":true}]"#
+        let expected = try operations(["find", "--section=Today", "--assignee=me", "--assignee=Doe, Jane", "--top-level",
+            "--has-children", "--sort=title", "--reverse"]) + operations(["show", "R", "--include-subtasks"])
+        #expect(try CLIParser.batchCommands(Data(input.utf8)) == expected)
     }
 }

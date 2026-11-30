@@ -46,10 +46,14 @@ enum CLIHelp {
           --has-location | --no-location; --has-due | --no-due; --priority none|low|medium|high
           --due <date> | [--due-from <date>] [--due-before <date>]; dates use YYYY-MM-DD[THH:MM[:SS]], no timezone
           --due matches a whole civil day or exact date-time. Bounds start inclusive/end exclusive; incompatible with --no-due.
-          --smart-list <id|name> (only with --include-completed and pagination)
+          --section <id|name> | --no-section; --assignee <id|name|me> (repeatable) | --unassigned | --has-assignee
+          --parent <id|title> | --top-level | --no-parent; --subtasks (= --has-parent); --has-children | --no-children
+          --sort due|start|priority|creation|modified|title [--reverse]
+          --section and --parent push their list down when --list is omitted. Sorting precedes --limit/--offset; missing dates sort last.
+          --smart-list <id|name> (only with --include-completed, --sort/--reverse and pagination)
           --limit <positive integer> (default 100), --offset <nonnegative integer> (default 0)
         """, "milk --priority high --due-from 2030-02-03"),
-        "show": ("<id|title>...", "id1 id2 --json"),
+        "show": ("<id|title>... [--subtasks | --include-subtasks]", "id1 id2 --subtasks --json"),
         "add": ("<title>... [options]\n" + reminderFlags, "'Buy milk' --due 2030-02-03"),
         "edit": ("<id|title> [--title <title>] [--expect-version <token>] [--remove-image <id>] [--clear <fields>] [options]\n" + reminderFlags + "\nClear: notes,due,start,repeat,alert,location,contact,url,priority,flagged,urgent,completed,tag,parent,section,assignee (aliases: recurrence,alerts,tags)", "id --clear notes,start --flagged"),
         "done": ("<id|title>... [--expect-version <token>]", "id1 id2"),

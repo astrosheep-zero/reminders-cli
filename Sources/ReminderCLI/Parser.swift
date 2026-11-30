@@ -72,8 +72,10 @@ enum CLIParser {
                     try Validation.fields(draft.fields, images: draft.images, listRequired: false)
                     return .create(draft)
                 }
-            } else if name == "show" { result = ids.map(Command.show) }
-            else if name == "restore" {
+            } else if name == "show" {
+                let subtasks = try a.bool("subtasks") ?? false
+                result = ids.map { Command.show($0, includeSubtasks: subtasks) }
+            } else if name == "restore" {
                 let list = try a.take("list")
                 result = ids.map { .restore(id: $0, list: list) }
             } else {
@@ -99,14 +101,17 @@ enum CLIParser {
 struct Arguments {
     private(set) var positionals: [String]
     private var values: [String: [BatchValue]] = [:]
-    private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes", "first", "last"]
+    private static let switches: Set<String> = ["flagged", "urgent", "completed", "pinned", "repeating", "has-location", "has-due", "include-completed", "yes", "first", "last",
+        "has-section", "has-assignee", "has-parent", "has-children", "subtasks", "reverse"]
     static func key(_ flag: String) -> String {
         ["tags": "tag", "exclude-tags": "exclude-tag", "alerts": "alert", "priorities": "priority", "lists": "list",
          "no-location": "has-location", "no-due": "has-due", "no-completed": "completed", "no-flagged": "flagged",
-         "no-urgent": "urgent", "no-pinned": "pinned", "no-repeating": "repeating"][flag] ?? flag
+         "no-urgent": "urgent", "no-pinned": "pinned", "no-repeating": "repeating",
+         "assignees": "assignee", "no-section": "has-section", "no-assignee": "has-assignee", "unassigned": "has-assignee",
+         "no-parent": "has-parent", "top-level": "has-parent", "no-children": "has-children", "include-subtasks": "subtasks"][flag] ?? flag
     }
     mutating func insert(_ flag: String, _ value: BatchValue) throws {
-        let key = Self.key(flag), negative = flag.hasPrefix("no-")
+        let key = Self.key(flag), negative = flag.hasPrefix("no-") || flag == "unassigned" || flag == "top-level"
         if Self.switches.contains(key) {
             guard case .bool(let enabled) = value, !negative || enabled else { throw invalid("Invalid boolean for --\(flag)") }
             values[key, default: []].append(.bool(!negative && enabled))

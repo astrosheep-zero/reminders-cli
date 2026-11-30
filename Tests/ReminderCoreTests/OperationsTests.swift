@@ -1164,4 +1164,81 @@ struct OperationsTests {
             #expect(engine.execute(.list(.delete("Inbox", confirmed: true))).status == .ok)
         }
     }
+    @Test func findResolvesSectionAndParentReferencesAndPushesTheirList() throws {
+        try fixture { backend, url in
+            backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L2"))
+            let engine = Operations(backend: backend, journalURL: url)
+            var section = ReminderQuery(); section.section = "Second"
+            #expect(engine.execute(.find(section)).status == .ok)
+            #expect(backend.lastQuery?.section == "S2"); #expect(backend.lastQuery?.list == "L1")
+            #expect(backend.sectionLists == [nil])
+            var parent = ReminderQuery(); parent.parent = "Parent"
+            #expect(engine.execute(.find(parent)).status == .ok)
+            #expect(backend.lastQuery?.parent == "P"); #expect(backend.lastQuery?.list == "L2")
+            var mismatch = ReminderQuery(); mismatch.parent = "Parent"; mismatch.list = "Inbox"
+            #expect(engine.execute(.find(mismatch)).error?.code == .notFound)
+            var flags = ReminderQuery(); flags.hasSection = true; flags.hasParent = false; flags.hasChildren = true
+            #expect(engine.execute(.find(flags)).status == .ok)
+            #expect(backend.lastQuery?.hasSection == true && backend.lastQuery?.hasParent == false)
+            #expect(backend.lastQuery?.hasChildren == true && backend.lastQuery?.list == nil)
+        }
+    }
+    @Test func findResolvesAssigneesAcrossSharedListsAndRejectsFalseMatches() throws {
+        try fixture { backend, url in
+            backend.data.lists[0].members = [Member(id: "M-L1", name: "Jane Doe", isCurrentUser: true)]
+            backend.data.lists[1].members = [Member(id: "M-L2", name: "Jane Doe", isCurrentUser: true), Member(id: "M-BOB", name: "Bob")]
+            let engine = Operations(backend: backend, journalURL: url)
+            var mine = ReminderQuery(); mine.assignees = ["me"]
+            #expect(engine.execute(.find(mine)).status == .ok)
+            #expect(Set(backend.lastQuery?.assignees ?? []) == ["M-L1", "M-L2"]); #expect(backend.lastQuery?.list == nil)
+            var named = ReminderQuery(); named.assignees = ["Jane Doe"]
+            #expect(engine.execute(.find(named)).status == .ok)
+            #expect(Set(backend.lastQuery?.assignees ?? []) == ["M-L1", "M-L2"])
+            backend.data.lists[1].members = [Member(id: "M-BOB", name: "Bob")]
+            #expect(engine.execute(.find(named)).status == .ok)
+            #expect(backend.lastQuery?.list == "L1")
+            var unassigned = ReminderQuery(); unassigned.hasAssignee = false
+            #expect(engine.execute(.find(unassigned)).status == .ok)
+            #expect(backend.lastQuery?.hasAssignee == false)
+            var missing = ReminderQuery(); missing.assignees = ["Nobody"]
+            #expect(engine.execute(.find(missing)).error?.code == .notFound)
+            backend.data.lists[0].members.append(Member(id: "M2", name: "Jane Doe"))
+            #expect(engine.execute(.find(named)).error?.code == .ambiguous)
+            var scopedMe = ReminderQuery(); scopedMe.list = "L2"; scopedMe.assignees = ["me"]
+            #expect(engine.execute(.find(scopedMe)).error?.code == .notFound)
+            backend.data.lists[0].members = []; backend.lastQuery = nil
+            #expect(engine.execute(.find(mine)).result == .reminders([])); #expect(backend.lastQuery == nil)
+        }
+    }
+    @Test func showExpandsSubtasksOnlyWhenRequested() throws {
+        try fixture { backend, url in
+            backend.items["P"] = Reminder(id: "P", fields: ReminderFields(title: "Parent", listID: "L1"), childIDs: ["C1"])
+            backend.items["C1"] = Reminder(id: "C1", fields: ReminderFields(title: "Child", listID: "L1", parentID: "P"))
+            let engine = Operations(backend: backend, journalURL: url)
+            #expect(engine.execute(.show("P")).result == .reminders([backend.items["P"]!]))
+            #expect(engine.execute(.show("P", includeSubtasks: true)).result ==
+                .reminders([backend.items["P"]!, backend.items["C1"]!]))
+            #expect(engine.execute(.show("C1", includeSubtasks: true)).result == .reminders([backend.items["C1"]!]))
+        }
+    }
+    @Test func plainFindReadsNoCatalogAndStructuralConflictsFailValidation() throws {
+        try fixture { backend, url in
+            let engine = Operations(backend: backend, journalURL: url)
+            #expect(engine.execute(.find(ReminderQuery())).status == .ok)
+            #expect(backend.catalogScopes.isEmpty)
+            backend.lastQuery = nil
+            var reverse = ReminderQuery(); reverse.reverse = true
+            var section = ReminderQuery(); section.section = "First"; section.hasSection = false
+            var assignee = ReminderQuery(); assignee.assignees = ["me"]; assignee.hasAssignee = false
+            var parent = ReminderQuery(); parent.parent = "Task"; parent.hasParent = false
+            var conflict = ReminderQuery(); conflict.smartList = "Smart"; conflict.section = "First"
+            for query in [reverse, section, assignee, parent, conflict] {
+                #expect(engine.execute(.find(query)).error?.code == .invalidInput)
+            }
+            #expect(backend.lastQuery == nil)
+            var sortedSmart = ReminderQuery(); sortedSmart.smartList = "Smart"; sortedSmart.sort = .due; sortedSmart.reverse = true
+            #expect(engine.execute(.find(sortedSmart)).status == .ok)
+            #expect(backend.lastQuery?.sort == .due && backend.lastQuery?.reverse == true)
+        }
+    }
 }

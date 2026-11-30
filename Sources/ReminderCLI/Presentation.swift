@@ -206,7 +206,12 @@ enum Presentation {
     private static func merge(_ results: [OperationResult]) -> OperationResult? {
         guard results.count > 1 else { return results.first }
         if case .reminders = results.first {
-            return .reminders(results.flatMap { if case .reminders(let records) = $0 { return records } else { return [] } })
+            var seen = Set<String>()
+            let records = results.flatMap { result -> [Reminder] in
+                if case .reminders(let records) = result { return records }
+                return []
+            }.filter { seen.insert($0.id.lowercased()).inserted }
+            return .reminders(records)
         }
         let receipts = results.map { receipt($0) }
         return .mutation(MutationResult(affectedIDs: unique(receipts.flatMap(\.affectedIDs)),
