@@ -16,7 +16,9 @@ public struct CalendarDate: Codable, Sendable, Equatable, Comparable {
     public static func < (lhs: Self, rhs: Self) -> Bool { (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day) }
     public var iso8601: String { String(format: "%04d-%02d-%02d", year, month, day) }
     public init(iso8601 text: String) throws {
-        guard case .date(let day) = try ReminderDate(iso8601: text) else { throw Failure(.invalidInput, "Expected YYYY-MM-DD: \(text)") }
+        guard case .date(let day) = try ReminderDate(iso8601: text) else {
+            throw Failure(.invalidInput, "This option takes a whole civil day: pass YYYY-MM-DD without a time, not '\(text)'")
+        }
         self = day
     }
     public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
@@ -52,7 +54,7 @@ public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     }
     public init(iso8601 text: String) throws {
         guard let match = text.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?/) else {
-            throw Failure(.invalidInput, "Expected civil ISO date or date-time without a timezone: \(text)")
+            throw Failure(.invalidInput, Self.expected(text))
         }
         let (_, y, m, d, hour, minute, second) = match.output
         let day = CalendarDate(Int(y)!, Int(m)!, Int(d)!)
@@ -63,6 +65,12 @@ public enum ReminderDate: Codable, Sendable, Equatable, Comparable {
     }
     public init(from decoder: Decoder) throws { try self.init(iso8601: decoder.singleValueContainer().decode(String.self)) }
     public func encode(to encoder: Encoder) throws { try iso8601.encode(to: encoder) }
+    /// Rejected timezone suffixes are the common mistake; name the exact replacement instead of restating the grammar.
+    static func expected(_ text: String) -> String {
+        let format = "dates use local civil YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS] with no timezone"
+        guard let suffix = text.firstMatch(of: /[Zz]$|[+-][0-9]{2}:?[0-9]{2}$/) else { return "\(format): \(text)" }
+        return "\(format): drop the timezone suffix and pass '\(text[..<suffix.range.lowerBound])', not '\(text)'"
+    }
     /// Local civil wall-clock instant, never an absolute UTC conversion.
     public static func localNow(_ instant: Date = Date(), timeZone: TimeZone = .current) -> Self {
         var calendar = Calendar(identifier: .gregorian)
@@ -93,7 +101,10 @@ private extension Encoder {
 }
 
 public enum Priority: String, Codable, Sendable, CaseIterable { case none, low, medium, high }
-public enum Frequency: String, Codable, Sendable { case hourly, daily, weekly, monthly, yearly }
+public extension CaseIterable where Self: RawRepresentable, Self.RawValue == String {
+    static var choices: String { allCases.map(\.rawValue).joined(separator: ", ") }
+}
+public enum Frequency: String, Codable, Sendable, CaseIterable { case hourly, daily, weekly, monthly, yearly }
 public enum Weekday: Int, Codable, Sendable { case sunday = 1, monday, tuesday, wednesday, thursday, friday, saturday }
 public struct RecurrenceDay: Codable, Sendable, Equatable {
     public var day: Weekday
@@ -156,7 +167,7 @@ public struct EarlyAlert: Codable, Sendable, Equatable {
     public var unit: AlertUnit
     public init(before: Int, unit: AlertUnit) { self.before = before; self.unit = unit }
 }
-public enum LocationTrigger: String, Codable, Sendable { case arriving, leaving }
+public enum LocationTrigger: String, Codable, Sendable, CaseIterable { case arriving, leaving }
 public enum LocationAlert: Codable, Sendable, Equatable {
     case place(title: String, latitude: Double, longitude: Double, radius: Double, address: String?, when: LocationTrigger)
     case gettingInCar, gettingOutOfCar
@@ -436,8 +447,8 @@ public struct ReminderDraft: Codable, Sendable, Equatable {
         self.images = images
     }
 }
-public enum SearchMatching: String, Codable, Sendable, Equatable { case exact, prefix, word }
-public enum QuerySort: String, Codable, Sendable, Equatable { case due, start, priority, creation, modified, completed, title }
+public enum SearchMatching: String, Codable, Sendable, Equatable, CaseIterable { case exact, prefix, word }
+public enum QuerySort: String, Codable, Sendable, Equatable, CaseIterable { case due, start, priority, creation, modified, completed, title }
 public struct ReminderQuery: Codable, Sendable, Equatable {
     public var text: String?
     public var matching: SearchMatching?
@@ -474,8 +485,8 @@ public struct Member: Codable, Sendable, Equatable {
         self.id = id; self.name = name; self.isCurrentUser = isCurrentUser
     }
 }
-public enum ListKind: String, Codable, Sendable { case standard, groceries }
-public enum ListSort: String, Codable, Sendable { case manual, due, creation, priority, title }
+public enum ListKind: String, Codable, Sendable, CaseIterable { case standard, groceries }
+public enum ListSort: String, Codable, Sendable, CaseIterable { case manual, due, creation, priority, title }
 public struct ListFields: Codable, Sendable, Equatable {
     public var name: String
     public var color: String?
@@ -569,7 +580,7 @@ public struct Tag: Codable, Sendable, Equatable {
         self.name = name; self.openCount = openCount; self.totalCount = totalCount
     }
 }
-public enum MatchMode: String, Codable, Sendable { case all, any }
+public enum MatchMode: String, Codable, Sendable, CaseIterable { case all, any }
 public enum DateFilter: Codable, Sendable, Equatable {
     case none, any
     case range(from: CalendarDate?, before: CalendarDate?)

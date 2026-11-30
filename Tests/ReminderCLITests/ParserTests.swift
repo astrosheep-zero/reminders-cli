@@ -167,6 +167,37 @@ struct ParserTests {
             [.section(.update(list: "L", section: "S", patch: SectionPatch(position: .last)))])
     }
 
+    @Test func unknownCommandsAndOptionsNameTheWorkingSpelling() {
+        func message(_ args: [String]) -> String {
+            do { _ = try CLIParser.parse(args) } catch { return (error as? Failure)?.message ?? "\(error)" }
+            Issue.record("Expected \(args) to fail"); return ""
+        }
+        for (args, expected): ([String], [String]) in [
+            (["list"], ["reminder lists", "reminder find --list"]), (["create", "X"], ["reminder add"]),
+            (["complete", "A"], ["reminder done"]), (["rm", "A"], ["reminder delete"]),
+            (["update", "A"], ["reminder edit"]), (["search", "x"], ["reminder find"]),
+            (["get", "A"], ["reminder show"]), (["today"], ["reminder find --today"]),
+            (["groups", "rename", "Old", "New"], ["reminder groups edit"]),
+            (["help", "groups", "rename"], ["reminder groups edit"]),
+            (["tags", "create", "work"], ["--tag"]), (["lists", "create", "Work"], ["reminder lists add"]),
+            (["sections", "rm", "S", "--list", "L"], ["reminder sections delete"]),
+            (["find", "--completed=false"], ["--no-completed"]), (["add", "X", "--first=false"], ["omit --first"]),
+            (["add", "X", "--listID", "L"], ["Use --list"]), (["add", "X", "--recurrence", "daily"], ["Use --repeat"]),
+            (["edit", "A", "--name", "New"], ["Use --title"]), (["lists", "edit", "L", "--title", "New"], ["Use --name"]),
+            (["add", "X", "--due=2030-02-03T09:30Z"], ["drop the timezone suffix", "pass '2030-02-03T09:30'"]),
+            (["add", "X", "--due=2030-02-03T09:30+08:00"], ["drop the timezone suffix", "'2030-02-03T09:30'"]),
+            (["add", "X", "--until=2030-02-03"], ["Use --repeat"]),
+            (["add", "X", "--repeat=daily", "--until=2030-02-03T09:30Z"], ["drop the timezone suffix"]),
+            (["find", "--sort=random"], ["due, start, priority, creation, modified, completed, title"]),
+            (["find", "--matching=xyz"], ["exact, prefix, word"]),
+            (["add", "X", "--repeat=fortnightly"], ["hourly, daily, weekly, monthly, yearly"]),
+            (["lists", "add", "L", "--kind=bins"], ["standard, groceries"]),
+        ] {
+            let text = message(args)
+            #expect(expected.allSatisfy { text.contains($0) }, "\(args) -> \(text)")
+        }
+    }
+
     @Test func removedConstructsAreUnknownCommandsAndOptions() throws {
         for args in [["batch", "--json"], ["batch", "--file", "ops.json"], ["done", "A", "--expect-version=token"],
                      ["edit", "A", "--expect-version", "token"], ["delete", "A", "--expect-version="]] {

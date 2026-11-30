@@ -228,8 +228,13 @@ public final class Operations: @unchecked Sendable {
     private func resolve<T>(_ input: String, _ candidates: [T], id: (T) -> String, name: (T) -> String) throws -> T {
         let ids = candidates.filter { same(id($0), input) }
         let matches = ids.isEmpty ? candidates.filter { name($0) == input } : ids
-        guard matches.count == 1 else { throw Failure(matches.isEmpty ? .notFound : .ambiguous, "No unique match for \(input)") }
+        guard matches.count == 1 else { throw ambiguous(input, matches.map(id)) }
         return matches[0]
+    }
+    private func ambiguous(_ input: String, _ candidates: [String]) -> Failure {
+        guard !candidates.isEmpty else { return Failure(.notFound, "No match for \(input)") }
+        let shown = candidates.prefix(5).joined(separator: ", ") + (candidates.count > 5 ? ", ..." : "")
+        return Failure(.ambiguous, "No unique match for \(input). Candidates: \(shown). Pass the exact ID instead of the name.")
     }
     private func resolveList(_ input: String, _ catalog: Catalog) throws -> ReminderList { try resolve(input, catalog.lists, id: \.id, name: \.fields.name) }
     private func reminder(_ input: String, inList listID: String? = nil) throws -> Reminder {
@@ -237,8 +242,21 @@ public final class Operations: @unchecked Sendable {
         if let item = try backend.reminder(id: input) { return item }
         if UUID(uuidString: input) != nil { throw Failure(.notFound, "Reminder not found: \(input)") }
         let matches = try backend.reminders(matchingTitle: input).filter { listID == nil || same($0.fields.listID, listID) }
-        guard matches.count == 1 else { throw Failure(matches.isEmpty ? .notFound : .ambiguous, "No unique reminder named \(input)") }
+        guard matches.count == 1 else {
+            guard !matches.isEmpty else { throw Failure(.notFound, "Reminder not found: \(input)") }
+            throw Failure(.ambiguous, ambiguousReminder(input, matches))
+        }
         return matches[0]
+    }
+    private func ambiguousReminder(_ input: String, _ matches: [Reminder]) -> String {
+        let lists = (try? backend.catalog([.lists]))?.lists ?? []
+        let names = Dictionary(lists.map { ($0.id.lowercased(), $0.fields.name) }, uniquingKeysWith: { first, _ in first })
+        let shown = matches.prefix(5).map { item in
+            let list = names[item.fields.listID.lowercased()] ?? item.fields.listID
+            let due = item.fields.due.map { ", due: \($0.iso8601)" } ?? ""
+            return "\(item.id) (\(item.fields.completed ? "completed" : "open"), list: \(list)\(due))"
+        }.joined(separator: "; ")
+        return "No unique reminder named \(input). Candidates: \(shown)\(matches.count > 5 ? "; ..." : ""). Pass the exact ID instead of the title."
     }
     private func byID(_ id: String) throws -> Reminder {
         guard let item = try backend.reminder(id: id) else { throw Failure(.notFound, "Reminder not found: \(id)") }

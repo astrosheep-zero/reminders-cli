@@ -390,6 +390,24 @@ struct OperationsTests {
             #expect(backend.enumerationLists.isEmpty)
         }
     }
+    @Test func ambiguousLookupsListCandidateIDsAndContext() throws {
+        try fixture { backend, url in
+            let engine = Operations(backend: backend, journalURL: url)
+            backend.items["R1"]!.fields.due = .date(CalendarDate(2030, 2, 3))
+            backend.items["R2"] = Reminder(id: "R2", fields: ReminderFields(title: "Task", listID: "L2", completed: true))
+            let reminderError = try #require(engine.execute(.show("Task")).error)
+            #expect(reminderError.code == .ambiguous)
+            #expect(reminderError.message.contains("R1 (open, list: Inbox, due: 2030-02-03)"))
+            #expect(reminderError.message.contains("R2 (completed, list: Work)"))
+            #expect(reminderError.message.contains("exact ID"))
+            backend.data.lists.append(ReminderList(id: "L3", fields: ListFields(name: "Inbox")))
+            let listError = try #require(engine.execute(.list(.delete("Inbox", confirmed: true))).error)
+            #expect(listError.code == .ambiguous)
+            #expect(listError.message.contains("L1") && listError.message.contains("L3") && listError.message.contains("exact ID"))
+            #expect(backend.mutationCalls == 0)
+        }
+    }
+
     @Test func testNamesAreExactAmbiguityFailsAndIDsIgnoreCase() throws {
         try fixture { backend, url in
             let engine = Operations(backend: backend, journalURL: url)

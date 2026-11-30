@@ -8,6 +8,14 @@ enum CLIHelp {
         Containers: lists, sections, groups, tags, smart-lists, templates
         Access:     setup (may prompt), doctor (never prompts)
 
+        Targets: <id> or exact <title|name>; pass <id> when names repeat.
+          show and add/edit/done/undo/delete/restore take multiple targets.
+        Dates: local civil YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS], no Z/+08:00.
+        Booleans: negate with --no-<flag> (--no-completed, --no-due, --unassigned,
+          --top-level, --no-reverse), never --flag=false. Deletes need -y/--yes.
+        Examples: find --today --overdue   add 'Buy milk' --due 2030-02-03
+          edit A --due 2030-02-03T09:30 --priority high   done A B   lists
+
         Global: --json, -h / --help, -V / --version
         Use -- before literal arguments that start with a dash.
         Run reminder COMMAND --help for flags and examples.
@@ -91,7 +99,7 @@ enum CLIHelp {
 
     static func text(_ command: String?) throws -> String {
         guard let command else { return overview }
-        guard let (synopsis, example) = entries[command] else { throw invalid("Unknown command: \(command)") }
+        guard let (synopsis, example) = entries[command] else { throw CommandHint.topic(command) }
         let prefix = "reminder " + command
         let lines = synopsis.split(separator: "\n", maxSplits: 1)
         let usage = "Usage: \(prefix)" + (lines.first.map { " " + $0 } ?? "") + " [--json]"

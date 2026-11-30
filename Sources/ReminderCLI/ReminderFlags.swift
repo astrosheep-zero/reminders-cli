@@ -5,13 +5,13 @@ extension Arguments {
     mutating func query() throws -> ReminderQuery {
         var query = ReminderQuery()
         query.text = try take("text")
-        query.matching = try typed("matching", SearchMatching.init(rawValue:))
+        query.matching = try choice("matching", SearchMatching.self)
         query.list = try take("list")
         query.smartList = try take("smart-list")
         let tags = try csv("tag"), excluded = try csv("exclude-tag")
         query.tags = tags.isEmpty ? nil : tags
         query.excludeTags = excluded.isEmpty ? nil : excluded
-        query.tagMatch = try typed("tag-match", MatchMode.init(rawValue:))
+        query.tagMatch = try choice("tag-match", MatchMode.self)
         query.includeCompleted = try bool("include-completed") ?? false
         query.completed = try bool("completed")
         query.flagged = try bool("flagged")
@@ -19,7 +19,7 @@ extension Arguments {
         query.repeating = try bool("repeating")
         query.hasLocation = try bool("has-location")
         query.hasDueDate = try bool("has-due")
-        query.priority = try typed("priority", Priority.init(rawValue:))
+        query.priority = try choice("priority", Priority.self)
         query.due = try date("due")
         query.dueFrom = try date("due-from")
         query.dueBefore = try date("due-before")
@@ -38,14 +38,14 @@ extension Arguments {
         guard subtasks != false else { throw invalid("Invalid boolean for --subtasks") }
         query.hasParent = subtasks == true ? true : hasParent
         query.hasChildren = try bool("has-children")
-        query.sort = try typed("sort", QuerySort.init(rawValue:))
+        query.sort = try choice("sort", QuerySort.self)
         query.reverse = try bool("reverse") ?? false
         query.limit = try int("limit") ?? query.limit
         query.offset = try int("offset") ?? query.offset
         return query
     }
 
-    mutating func reminderPatch(attachments: AttachmentBudget, targets: Int = 1, edit: Bool) throws -> ReminderPatch {
+    mutating func reminderPatch(attachments: AttachmentBudget, targets: Int = 1, edit: Bool, command: String) throws -> ReminderPatch {
         var patch = ReminderPatch()
         var clears = Set<String>()
         if edit {
@@ -74,7 +74,7 @@ extension Arguments {
         let phones = try many("contact-phone"), emails = try many("contact-email")
         patch.contact = try change("contact", phones.isEmpty && emails.isEmpty ? nil : ContactAlert(phones: phones, emails: emails))
         patch.url = try change("url", take("url"))
-        patch.priority = try change("priority", typed("priority", Priority.init(rawValue:)))
+        patch.priority = try change("priority", choice("priority", Priority.self))
         patch.flagged = try change("flagged", bool("flagged"))
         patch.urgent = try change("urgent", bool("urgent"))
         patch.completed = try change("completed", bool("completed"))
@@ -98,7 +98,7 @@ extension Arguments {
         patch.position = try position().map(Change.set) ?? .absent
         guard clears.isEmpty else { throw invalid("Unknown --clear field: \(clears.sorted().joined(separator: ", "))") }
         patch.addImages = try attachments.load(many("image"), copies: targets)
-        guard !edit || patch != ReminderPatch() else { throw invalid("edit requires a change") }
+        if edit, patch == ReminderPatch() { try noUnknownOptions(command); throw invalid("edit requires a change") }
         return patch
     }
 
@@ -118,7 +118,7 @@ extension Arguments {
     }
 
     private mutating func recurrence() throws -> Recurrence? {
-        guard let frequency = try typed("repeat", Frequency.init(rawValue:)) else { return nil }
+        guard let frequency = try choice("repeat", Frequency.self) else { return nil }
         let interval = try int("every") ?? 1
         let weekdays = try csv("weekdays").map { text in
             let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
@@ -136,19 +136,16 @@ extension Arguments {
     }
 
     private mutating func location() throws -> LocationAlert? {
-        let car = try take("car"), place = try take("place")
+        let car = try choice("car", ["in": LocationAlert.gettingInCar, "out": .gettingOutOfCar]), place = try take("place")
         guard car == nil || place == nil else { throw invalid("Use --car or --place, not both") }
-        if let car {
-            guard car == "in" || car == "out" else { throw invalid("--car expects in or out") }
-            return car == "in" ? .gettingInCar : .gettingOutOfCar
-        }
+        if let car { return car }
         guard let place else { return nil }
         try Validation.name(place)
         guard let lat = try decimal("lat"), let lon = try decimal("lon") else {
             throw invalid("--place requires --lat and --lon")
         }
         return try .place(title: place, latitude: lat, longitude: lon, radius: decimal("radius") ?? 100,
-                          address: take("address"), when: typed("when", LocationTrigger.init(rawValue:)) ?? .arriving)
+                          address: take("address"), when: choice("when", LocationTrigger.self) ?? .arriving)
     }
 
     static func alertOffset(_ text: String, allowsMinutes: Bool = true) throws -> EarlyAlert {

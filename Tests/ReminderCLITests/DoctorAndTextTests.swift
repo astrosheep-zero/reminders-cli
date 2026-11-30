@@ -56,6 +56,15 @@ struct DoctorAndTextTests {
         let text = try command.text()
         #expect(text.contains("--before") && text.contains("Example:"))
     }
+    @Test func overviewCarriesTargetDateNegationAndExampleRules() throws {
+        let text = try CLIHelp.text(nil)
+        #expect(text.split(separator: "\n", omittingEmptySubsequences: false).count <= 31)
+        for rule in ["<id> or exact <title|name>", "multiple targets", "no Z/+08:00", "--no-completed", "--no-due",
+                     "--unassigned", "--top-level", "--no-reverse", "never --flag=false", "-y/--yes",
+                     "find --today --overdue", "add 'Buy milk' --due 2030-02-03", "done A B"] {
+            #expect(text.contains(rule))
+        }
+    }
     @Test func multilineHelpKeepsGlobalFlagOnUsageAndExplainsNewArguments() throws {
         for (topic, flags) in ["find": ["--priority", "--due", "--due-from", "--due-before"],
             "smart-lists add": ["--tag-match", "--due-past", "--no-location", "--list"],
