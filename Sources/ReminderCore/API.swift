@@ -55,6 +55,20 @@ public struct Failure: Error, Codable, Sendable, Equatable {
     public init(_ code: ErrorCode, _ message: String, underlyingCode: ErrorCode? = nil, affectedIDs: [String] = []) {
         self.code = code; self.message = message; self.underlyingCode = underlyingCode; self.affectedIDs = affectedIDs
     }
+    private enum Key: String, CodingKey { case code, message, underlyingCode, affectedIDs }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init(try c.decode(ErrorCode.self, forKey: .code), try c.decode(String.self, forKey: .message),
+            underlyingCode: try c.decodeIfPresent(ErrorCode.self, forKey: .underlyingCode),
+            affectedIDs: try c.decodeIfPresent([String].self, forKey: .affectedIDs) ?? [])
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(code, forKey: .code)
+        try c.encode(message, forKey: .message)
+        try c.encodeIfPresent(underlyingCode, forKey: .underlyingCode)
+        if !affectedIDs.isEmpty { try c.encode(affectedIDs, forKey: .affectedIDs) }
+    }
 }
 /// Backend must report every known affected ID, including children and recurring completed copies.
 public struct MutationResult: Codable, Sendable, Equatable {

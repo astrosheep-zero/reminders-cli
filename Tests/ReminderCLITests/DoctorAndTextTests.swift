@@ -127,6 +127,53 @@ struct DoctorAndTextTests {
             }
         }
     }
+    @Test func sparseJSONOmitsDefaultsAndRoundTrips() throws {
+        func object(_ value: some Encodable) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        }
+        func keys(_ value: some Encodable) throws -> Set<String> { Set(try object(value).keys) }
+
+        let item = Reminder(id: "R", fields: ReminderFields(title: "Task", listID: "L"))
+        let list = ReminderList(id: "L", fields: ListFields(name: "Inbox"))
+        #expect(try keys(ReminderRow(item)) == ["id", "title", "listID"])
+        #expect(try keys(ListRow(list)) == ["id", "name"])
+        #expect(try keys(OutputEnvelope()) == ["status"])
+        #expect(try keys(OutputEnvelope(warnings: ["careful"])) == ["status", "warnings"])
+        #expect(try keys(Failure(.notFound, "Missing")) == ["code", "message"])
+        #expect(try keys(MutationRow(affectedIDs: ["R"], reminders: [ReminderRow(item)], lists: [], count: 1))
+            == ["affectedIDs", "count", "reminders"])
+        #expect(try keys(Recurrence(frequency: .daily)) == ["frequency"])
+        #expect(try keys(ContactAlert(phones: ["1"])) == ["phones"])
+
+        let empty = try object(OutputEnvelope(result: ResultDTO(.reminders([]))))
+        let body = try #require(empty["result"] as? [String: Any])
+        #expect((body["reminders"] as? [Any])?.isEmpty == true)
+
+        let populated = Reminder(id: "R", fields: ReminderFields(title: "Task", listID: "L", notes: "note",
+            due: .date(CalendarDate(2030, 1, 2)),
+            recurrence: Recurrence(frequency: .weekly, interval: 2, weekdays: [RecurrenceDay(.monday)], end: .count(3)),
+            alerts: [EarlyAlert(before: 2, unit: .hours)], location: .gettingInCar, contact: ContactAlert(phones: ["1"]),
+            url: "https://example.test", priority: .high, flagged: true, urgent: true, completed: true, tags: ["home"],
+            parentID: "P", sectionID: "S", position: .after("A"), assigneeID: "M"),
+            images: [ImageAttachment(id: "I", fileName: "a.png", contentType: "image/png", byteCount: 3)], childIDs: ["C"],
+            creationDate: Date(timeIntervalSince1970: 0), lastModifiedDate: Date(timeIntervalSince1970: 1),
+            completionDate: Date(timeIntervalSince1970: 2))
+        let fullList = ReminderList(id: "L", fields: ListFields(name: "Inbox", color: "blue", icon: "star", groupID: "G",
+            pinned: true, kind: .groceries, sort: .due, reverse: true, position: .first), isDefault: true,
+            members: [Member(id: "M", name: "Doe")])
+        var output = try OutputEnvelope(result: ResultDTO(.mutation(MutationResult(affectedIDs: ["R", "L"],
+            reminders: [populated], lists: [fullList]))))
+        output.warnings = ["careful"]
+        let encoded = try output.json()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(OutputEnvelope.self, from: encoded)
+        #expect(try decoded.json() == encoded)
+        #expect(decoded.result?.mutation?.reminders.first?.reminder == populated)
+        #expect(decoded.result?.mutation?.lists.first?.list == fullList)
+        let failed = OutputEnvelope.failure(Failure(.permission, "Denied", underlyingCode: .sandbox))
+        #expect(try decoder.decode(OutputEnvelope.self, from: failed.json()).error == failed.error)
+    }
     @Test func savingImageReplacesFileAndOmitsBase64FromReceipt() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cli-image-output-\(UUID())")
         defer { try? FileManager.default.removeItem(at: url) }

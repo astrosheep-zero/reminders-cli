@@ -38,25 +38,86 @@ struct OutputEnvelope: Codable {
     }
 }
 
-// Encode editable fields and record metadata into the same JSON object.
+extension OutputEnvelope {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(status: try c.decode(ExecutionResult.Status.self, forKey: .status),
+            result: try c.decodeIfPresent(ResultDTO.self, forKey: .result),
+            error: try c.decodeIfPresent(Failure.self, forKey: .error),
+            warnings: try c.decodeIfPresent([String].self, forKey: .warnings) ?? [])
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(result, forKey: .result)
+        try c.encodeIfPresent(error, forKey: .error)
+        if !warnings.isEmpty { try c.encode(warnings, forKey: .warnings) }
+    }
+}
+
+// Flat projection of editable fields and record metadata; defaults are omitted on the wire.
 struct ReminderRow: Codable, Sendable, Equatable {
     let reminder: Reminder
-    private enum Key: String, CodingKey { case id, images, childIDs, creationDate, lastModifiedDate, completionDate }
+    private enum Key: String, CodingKey {
+        case id, title, listID, notes, due, start, recurrence, alerts, location, contact, url, priority, flagged,
+             urgent, completed, tags, parentID, sectionID, position, assigneeID, images, childIDs,
+             creationDate, lastModifiedDate, completionDate
+    }
 
     init(_ reminder: Reminder) { self.reminder = reminder }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
-        reminder = try Reminder(id: c.decode(String.self, forKey: .id), fields: ReminderFields(from: decoder),
-            images: c.decode([ImageAttachment].self, forKey: .images), childIDs: c.decode([String].self, forKey: .childIDs),
-            creationDate: c.decodeIfPresent(Date.self, forKey: .creationDate), lastModifiedDate: c.decodeIfPresent(Date.self, forKey: .lastModifiedDate),
-            completionDate: c.decodeIfPresent(Date.self, forKey: .completionDate))
+        let fields = ReminderFields(title: try c.decode(String.self, forKey: .title),
+            listID: try c.decode(String.self, forKey: .listID),
+            notes: try c.decodeIfPresent(String.self, forKey: .notes),
+            due: try c.decodeIfPresent(ReminderDate.self, forKey: .due),
+            start: try c.decodeIfPresent(ReminderDate.self, forKey: .start),
+            recurrence: try c.decodeIfPresent(Recurrence.self, forKey: .recurrence),
+            alerts: try c.decodeIfPresent([EarlyAlert].self, forKey: .alerts) ?? [],
+            location: try c.decodeIfPresent(LocationAlert.self, forKey: .location),
+            contact: try c.decodeIfPresent(ContactAlert.self, forKey: .contact),
+            url: try c.decodeIfPresent(String.self, forKey: .url),
+            priority: try c.decodeIfPresent(Priority.self, forKey: .priority) ?? .none,
+            flagged: try c.decodeIfPresent(Bool.self, forKey: .flagged) ?? false,
+            urgent: try c.decodeIfPresent(Bool.self, forKey: .urgent) ?? false,
+            completed: try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false,
+            tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
+            parentID: try c.decodeIfPresent(String.self, forKey: .parentID),
+            sectionID: try c.decodeIfPresent(String.self, forKey: .sectionID),
+            position: try c.decodeIfPresent(Position.self, forKey: .position),
+            assigneeID: try c.decodeIfPresent(String.self, forKey: .assigneeID))
+        reminder = Reminder(id: try c.decode(String.self, forKey: .id), fields: fields,
+            images: try c.decodeIfPresent([ImageAttachment].self, forKey: .images) ?? [],
+            childIDs: try c.decodeIfPresent([String].self, forKey: .childIDs) ?? [],
+            creationDate: try c.decodeIfPresent(Date.self, forKey: .creationDate),
+            lastModifiedDate: try c.decodeIfPresent(Date.self, forKey: .lastModifiedDate),
+            completionDate: try c.decodeIfPresent(Date.self, forKey: .completionDate))
     }
     func encode(to encoder: Encoder) throws {
-        try reminder.fields.encode(to: encoder)
+        let f = reminder.fields
         var c = encoder.container(keyedBy: Key.self)
         try c.encode(reminder.id, forKey: .id)
-        try c.encode(reminder.images, forKey: .images)
-        try c.encode(reminder.childIDs, forKey: .childIDs)
+        try c.encode(f.title, forKey: .title)
+        try c.encode(f.listID, forKey: .listID)
+        try c.encodeIfPresent(f.notes, forKey: .notes)
+        try c.encodeIfPresent(f.due, forKey: .due)
+        try c.encodeIfPresent(f.start, forKey: .start)
+        try c.encodeIfPresent(f.recurrence, forKey: .recurrence)
+        if !f.alerts.isEmpty { try c.encode(f.alerts, forKey: .alerts) }
+        try c.encodeIfPresent(f.location, forKey: .location)
+        try c.encodeIfPresent(f.contact, forKey: .contact)
+        try c.encodeIfPresent(f.url, forKey: .url)
+        if f.priority != .none { try c.encode(f.priority, forKey: .priority) }
+        if f.flagged { try c.encode(true, forKey: .flagged) }
+        if f.urgent { try c.encode(true, forKey: .urgent) }
+        if f.completed { try c.encode(true, forKey: .completed) }
+        if !f.tags.isEmpty { try c.encode(f.tags, forKey: .tags) }
+        try c.encodeIfPresent(f.parentID, forKey: .parentID)
+        try c.encodeIfPresent(f.sectionID, forKey: .sectionID)
+        try c.encodeIfPresent(f.position, forKey: .position)
+        try c.encodeIfPresent(f.assigneeID, forKey: .assigneeID)
+        if !reminder.images.isEmpty { try c.encode(reminder.images, forKey: .images) }
+        if !reminder.childIDs.isEmpty { try c.encode(reminder.childIDs, forKey: .childIDs) }
         try c.encodeIfPresent(reminder.creationDate, forKey: .creationDate)
         try c.encodeIfPresent(reminder.lastModifiedDate, forKey: .lastModifiedDate)
         try c.encodeIfPresent(reminder.completionDate, forKey: .completionDate)
@@ -65,20 +126,41 @@ struct ReminderRow: Codable, Sendable, Equatable {
 
 struct ListRow: Codable, Sendable, Equatable {
     let list: ReminderList
-    private enum Key: String, CodingKey { case id, isDefault, members }
+    private enum Key: String, CodingKey {
+        case id, name, color, icon, groupID, pinned, kind, sort, reverse, position, isDefault, members
+    }
 
     init(_ list: ReminderList) { self.list = list }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
-        list = try ReminderList(id: c.decode(String.self, forKey: .id), fields: ListFields(from: decoder),
-            isDefault: c.decode(Bool.self, forKey: .isDefault), members: c.decode([Member].self, forKey: .members))
+        let fields = ListFields(name: try c.decode(String.self, forKey: .name),
+            color: try c.decodeIfPresent(String.self, forKey: .color),
+            icon: try c.decodeIfPresent(String.self, forKey: .icon),
+            groupID: try c.decodeIfPresent(String.self, forKey: .groupID),
+            pinned: try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false,
+            kind: try c.decodeIfPresent(ListKind.self, forKey: .kind) ?? .standard,
+            sort: try c.decodeIfPresent(ListSort.self, forKey: .sort) ?? .manual,
+            reverse: try c.decodeIfPresent(Bool.self, forKey: .reverse) ?? false,
+            position: try c.decodeIfPresent(Position.self, forKey: .position))
+        list = ReminderList(id: try c.decode(String.self, forKey: .id), fields: fields,
+            isDefault: try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false,
+            members: try c.decodeIfPresent([Member].self, forKey: .members) ?? [])
     }
     func encode(to encoder: Encoder) throws {
-        try list.fields.encode(to: encoder)
+        let f = list.fields
         var c = encoder.container(keyedBy: Key.self)
         try c.encode(list.id, forKey: .id)
-        try c.encode(list.isDefault, forKey: .isDefault)
-        try c.encode(list.members, forKey: .members)
+        try c.encode(f.name, forKey: .name)
+        try c.encodeIfPresent(f.color, forKey: .color)
+        try c.encodeIfPresent(f.icon, forKey: .icon)
+        try c.encodeIfPresent(f.groupID, forKey: .groupID)
+        if f.pinned { try c.encode(true, forKey: .pinned) }
+        if f.kind != .standard { try c.encode(f.kind, forKey: .kind) }
+        if f.sort != .manual { try c.encode(f.sort, forKey: .sort) }
+        if f.reverse { try c.encode(true, forKey: .reverse) }
+        try c.encodeIfPresent(f.position, forKey: .position)
+        if list.isDefault { try c.encode(true, forKey: .isDefault) }
+        if !list.members.isEmpty { try c.encode(list.members, forKey: .members) }
     }
 }
 
@@ -87,6 +169,25 @@ struct MutationRow: Codable, Sendable, Equatable {
     let reminders: [ReminderRow]
     let lists: [ListRow]
     let count: Int
+}
+
+extension MutationRow {
+    private enum Key: String, CodingKey { case affectedIDs, reminders, lists, count }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        let affectedIDs = try c.decode([String].self, forKey: .affectedIDs)
+        self.init(affectedIDs: affectedIDs,
+            reminders: try c.decodeIfPresent([ReminderRow].self, forKey: .reminders) ?? [],
+            lists: try c.decodeIfPresent([ListRow].self, forKey: .lists) ?? [],
+            count: try c.decodeIfPresent(Int.self, forKey: .count) ?? affectedIDs.count)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(affectedIDs, forKey: .affectedIDs)
+        if !reminders.isEmpty { try c.encode(reminders, forKey: .reminders) }
+        if !lists.isEmpty { try c.encode(lists, forKey: .lists) }
+        try c.encode(count, forKey: .count)
+    }
 }
 
 struct CatalogRow: Codable, Sendable, Equatable {

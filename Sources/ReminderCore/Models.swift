@@ -130,6 +130,25 @@ public struct Recurrence: Codable, Sendable, Equatable {
         self.frequency = frequency; self.interval = interval; self.weekdays = weekdays
         self.monthDays = monthDays; self.months = months; self.end = end
     }
+    private enum Key: String, CodingKey { case frequency, interval, weekdays, monthDays, months, end }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init(frequency: try c.decode(Frequency.self, forKey: .frequency),
+            interval: try c.decodeIfPresent(Int.self, forKey: .interval) ?? 1,
+            weekdays: try c.decodeIfPresent([RecurrenceDay].self, forKey: .weekdays) ?? [],
+            monthDays: try c.decodeIfPresent([Int].self, forKey: .monthDays) ?? [],
+            months: try c.decodeIfPresent([Int].self, forKey: .months) ?? [],
+            end: try c.decodeIfPresent(RecurrenceEnd.self, forKey: .end))
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(frequency, forKey: .frequency)
+        if interval != 1 { try c.encode(interval, forKey: .interval) }
+        if !weekdays.isEmpty { try c.encode(weekdays, forKey: .weekdays) }
+        if !monthDays.isEmpty { try c.encode(monthDays, forKey: .monthDays) }
+        if !months.isEmpty { try c.encode(months, forKey: .months) }
+        try c.encodeIfPresent(end, forKey: .end)
+    }
 }
 public enum AlertUnit: String, Codable, Sendable { case minutes, hours, days, weeks, months }
 public struct EarlyAlert: Codable, Sendable, Equatable {
@@ -167,6 +186,17 @@ public struct ContactAlert: Codable, Sendable, Equatable {
     public var phones: [String]
     public var emails: [String]
     public init(phones: [String] = [], emails: [String] = []) { self.phones = phones; self.emails = emails }
+    private enum Key: String, CodingKey { case phones, emails }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        self.init(phones: try c.decodeIfPresent([String].self, forKey: .phones) ?? [],
+                  emails: try c.decodeIfPresent([String].self, forKey: .emails) ?? [])
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        if !phones.isEmpty { try c.encode(phones, forKey: .phones) }
+        if !emails.isEmpty { try c.encode(emails, forKey: .emails) }
+    }
 }
 /// Frontend supplies bytes, not a path which a permission-isolated worker might not read.
 public struct ImageInput: Codable, Sendable, Equatable {
