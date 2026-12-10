@@ -6,7 +6,7 @@ enum CLIHelp {
         Read:       find, show, deleted, image, catalog
         Change:     add, edit, done, undo, delete, restore
         Containers: lists, sections, groups, tags, smart-lists, templates
-        Access:     setup (may prompt), doctor (never prompts)
+        Access:     first use of any command may prompt; setup waits longer; doctor never prompts
 
         Targets: <id> or exact <title|name>; pass <id> when names repeat.
           show and add/edit/done/undo/delete/restore take multiple targets.
@@ -97,7 +97,7 @@ enum CLIHelp {
 
     private static let descriptions: [String: String] = [
         "catalog": "Returns all container IDs and names: lists, groups, sections, tags, smart-lists, templates.\n  Use IDs from catalog output as targets in other commands.",
-        "setup": "Grant Reminders access; run once before other commands (opens a system prompt if not yet authorized).",
+        "setup": "Requests Reminders access and prints diagnostics, waiting longer than normal commands (which prompt on first use and give up after 25s).",
     ]
 
     static func contains(_ command: String) -> Bool { entries[command] != nil }

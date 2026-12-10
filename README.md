@@ -21,7 +21,7 @@ reminder setup
 reminder lists
 ```
 
-`reminder setup` requests macOS Reminders access on first use; run `reminder lists` to verify it can read your lists.
+Any command asks for macOS Reminders access on first use (up to 25s); `reminder setup` waits longer. Run `reminder lists` to verify it can read your lists.
 
 ## Usage
 

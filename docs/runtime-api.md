@@ -1,4 +1,4 @@
-# One-shot Runtime API · v0.5.0
+# One-shot Runtime API · v0.5.2
 
 `ReminderRuntime` imports only Foundation and RuntimeShim. It knows no Core command, result, error, or permission type. `ReminderCLI` owns serialization, `--worker` dispatch, packaging, and translating the opaque result into user output. Swift 6.2+, macOS 26+, Apple silicon. No third-party packages, daemon, network service, or retry.
 

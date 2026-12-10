@@ -21,7 +21,7 @@ reminder setup
 reminder lists
 ```
 
-首次运行 `reminder setup` 会请求系统「提醒事项」授权，跑一下 `reminder lists` 能看到自己的列表即配置完成。
+任何命令首次使用都会请求系统「提醒事项」授权（最多等 25 秒），`reminder setup` 等得更久。跑一下 `reminder lists` 能看到自己的列表即配置完成。
 
 ## 用法
 

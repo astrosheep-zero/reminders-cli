@@ -1,4 +1,4 @@
-# Installation and setup · v0.5.0
+# Installation and setup · v0.5.2
 
 `reminder` requires Apple silicon and macOS 26 or later. Private ReminderKit behavior can change between macOS versions. Prebuilt Homebrew binaries use ad-hoc signing and are not Developer ID signed or notarized.
 
@@ -15,9 +15,9 @@ reminder setup
 
 The Homebrew formula installs a prebuilt arm64 `RemindersBridge.app` into its `libexec` directory and a `bin/reminder` exec wrapper that keeps the executable inside its bundle. No Swift toolchain, Xcode or Command Line Tools are required.
 
-Installation does not launch the app, request Reminders access or change keychains. Run `reminder setup` yourself to request full Reminders access; normal commands refuse when access is missing. macOS may require you to approve the app under System Settings > Privacy & Security the first time it runs. An ad-hoc signature has an unstable code identity across upgrades, so a later version may require running `reminder setup` again.
+Installation does not launch the app, request Reminders access or change keychains. The first Reminders command asks macOS for access and waits up to 25s for the dialog; `reminder setup` does the same with a longer wait. `reminder doctor` never prompts. macOS may require you to approve the app under System Settings > Privacy & Security the first time it runs. An ad-hoc signature has an unstable code identity across upgrades, so a later version may require running `reminder setup` again.
 
-`reminder --version` reports the installed version; check for `0.5.0` when using this guide. `--version --json` adds the build ID. `reminder --help` lists commands; `reminder <cmd> --help` shows syntax and examples. See the [CLI reference](cli.md) for flat JSON records and flags. When upgrading scripts, read reminder and list properties directly from each record.
+`reminder --version` reports the installed version; check for `0.5.2` when using this guide. `--version --json` adds the build ID. `reminder --help` lists commands; `reminder <cmd> --help` shows syntax and examples. See the [CLI reference](cli.md) for flat JSON records and flags. When upgrading scripts, read reminder and list properties directly from each record.
 
 ## Build from source
 

@@ -11,7 +11,8 @@ typedef NS_ERROR_ENUM(RNErrorDomain, RNErrorCode) {
 /// Returning nil without an NSError is converted to a backend failure.
 FOUNDATION_EXPORT id _Nullable RNGuard(id _Nullable (^body)(void), NSError **error);
 FOUNDATION_EXPORT NSInteger RNAuthorizationStatus(void);
-FOUNDATION_EXPORT BOOL RNRequestAuthorization(NSError **error);
+/// Waits at most `timeout` seconds; an unanswered dialog fails as RNErrorPermission.
+FOUNDATION_EXPORT BOOL RNRequestAuthorization(NSTimeInterval timeout, NSError **error);
 /// Closed feature names only; validates class/method ABI without opening a store.
 FOUNDATION_EXPORT BOOL RNPreflight(NSArray<NSString *> *features, NSError **error);
 

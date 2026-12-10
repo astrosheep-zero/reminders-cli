@@ -11,17 +11,20 @@ public final class NativeReminderBackend: ReminderBackend {
     private let permission: () -> String
     private let preflight: ([String]) throws -> Void
     private let now: () -> ReminderDate
+    private let requestAccess: (TimeInterval) throws -> Bool
 
     public convenience init() {
         self.init(openBridge: { try RNBridge.open() }, permission: Self.authorizationStatus)
     }
     init(openBridge: @escaping () throws -> RNBridge, permission: @escaping () -> String,
          preflight: @escaping ([String]) throws -> Void = NativeReminderBackend.checkFeatures,
-         now: @escaping () -> ReminderDate = { ReminderDate.localNow() }) {
+         now: @escaping () -> ReminderDate = { ReminderDate.localNow() },
+         requestAccess: @escaping (TimeInterval) throws -> Bool = NativeReminderBackend.requestAuthorization) {
         self.openBridge = openBridge
         self.permission = permission
         self.preflight = preflight
         self.now = now
+        self.requestAccess = requestAccess
     }
     public static func authorizationStatus() -> String {
         switch RNAuthorizationStatus() {
@@ -33,10 +36,14 @@ public final class NativeReminderBackend: ReminderBackend {
         default: "unavailable"
         }
     }
-    /// Only setup calls this. No backend constructor or normal command requests access.
-    public static func requestAuthorization() throws -> Bool {
+    /// Any command's first use waits 25s for the dialog, safely inside the 30s
+    /// worker deadline; setup waits 110s under its 120s deadline.
+    public static let firstUsePromptTimeout: TimeInterval = 25
+    public static let setupPromptTimeout: TimeInterval = 110
+    public static let accessDeniedMessage = "Reminders full access is not granted. Ask the user to enable RemindersBridge in System Settings > Privacy & Security > Reminders, then retry."
+    public static func requestAuthorization(timeout: TimeInterval = firstUsePromptTimeout) throws -> Bool {
         var error: NSError?
-        let granted = RNRequestAuthorization(&error)
+        let granted = RNRequestAuthorization(timeout, &error)
         if let error { throw failure(error) }
         return granted
     }
@@ -47,15 +54,15 @@ public final class NativeReminderBackend: ReminderBackend {
          "smartFilters:tags,priorities,flagged,listsUnion,anyDate,civilDateRanges,oneDirectionRelativeDate,vehicle,noLocation",
          "listSort:manual,due,creation,priority,title,direction", "listPosition:writeOnlyDirective",
          "unsupported:arbitraryTimeFilters,coordinateFreePlaceFilters,overdueOnlyFilter,unknownFilterFamilyEdits,clearManualPosition,multipleURLs,multipleRecurrenceRules",
-         "save:localAcceptanceOnly", "deleted:toolOnlyJournal", "permissions:setupOnly"]
+         "save:localAcceptanceOnly", "deleted:toolOnlyJournal", "permissions:promptOnFirstUse"]
     }
     private func serialized<T>(_ body: () throws -> T) throws -> T {
         lock.lock(); defer { lock.unlock() }
         do { return try body() } catch { throw Self.failure(error) }
     }
     private func store() throws -> RNBridge {
-        if permission() == "notDetermined" { _ = try Self.requestAuthorization() }
-        guard permission() == "fullAccess" else { throw Failure(.permission, "Reminders access not granted. Run: reminder setup") }
+        if permission() == "notDetermined" { _ = try requestAccess(Self.firstUsePromptTimeout) }
+        guard permission() == "fullAccess" else { throw Failure(.permission, Self.accessDeniedMessage) }
         if let bridge { return bridge }
         let opened = try openBridge(); bridge = opened; return opened
     }

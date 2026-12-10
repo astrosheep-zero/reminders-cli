@@ -40,12 +40,12 @@ struct WorkerComposition {
 }
 
 enum BuildIdentity {
-    static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.0" }
+    static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev" }
     static var current: String { (Bundle.main.object(forInfoDictionaryKey: "ReminderBuildID") as? String) ?? "reminder-dev-v1" }
     static var notes: [String] {
         ["Local acceptance is not proof of remote iCloud delivery.",
          "Private API support is macOS-version dependent; no live native behavior has been verified automatically.",
-         "Ad-hoc rebuilds may lose TCC consent. No permission prompts occur except explicit setup."]
+         "Ad-hoc rebuilds may lose TCC consent. Commands request access on first use (25s wait); setup waits longer; doctor never prompts."]
     }
     static var sandbox: String { SandboxState.current.rawValue }
 }

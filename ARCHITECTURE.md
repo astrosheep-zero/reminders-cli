@@ -42,7 +42,7 @@ Soft deletion persists intent at `~/Library/Application Support/RemindersCLI/del
 
 Saves use request-owned receipts and report uncertain outcomes with known affected IDs. A recurring completion requires evidence of a newly introduced request-owned completed copy. Restoration can need a separate relationship repair save; local acceptance never proves remote iCloud delivery.
 
-Only explicit `reminder setup` requests full Reminders access. `doctor` never prompts and probes only with prior authorization. Ordinary reads use attachment metadata; only explicit byte reads may require Full Disk Access for `RemindersBridge.app`. The worker receives image bytes, not frontend paths, and retains staged files when native consumption is uncertain.
+Any command requests full Reminders access on first use and waits 25s for the system dialog; `reminder setup` does the same with a 110s wait. `doctor` never prompts and probes only with prior authorization. Ordinary reads use attachment metadata; only explicit byte reads may require Full Disk Access for `RemindersBridge.app`. The worker receives image bytes, not frontend paths, and retains staged files when native consumption is uncertain.
 
 ## Packaging and verification
 

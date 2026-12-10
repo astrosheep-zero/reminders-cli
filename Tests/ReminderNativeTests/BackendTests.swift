@@ -209,10 +209,10 @@ struct NativeBackendTests {
         var checked: [[String]] = []
         var opened = false
         var marked = false
-        let backend = NativeReminderBackend(openBridge: { opened = true; return RNBridge() }, permission: { "fullAccess" }) { features in
+        let backend = NativeReminderBackend(openBridge: { opened = true; return RNBridge() }, permission: { "fullAccess" }, preflight: { features in
             checked.append(features)
             if features.contains("section.move") { throw Failure(.unsupported, "Missing section ordering ABI") }
-        }
+        })
         let engine = Operations(backend: backend, onMutation: { marked = true })
         let result = engine.execute(.section(.create(list: "Unresolved list", name: "New", position: .before("Unresolved section"))))
         #expect(result.status == .failed)

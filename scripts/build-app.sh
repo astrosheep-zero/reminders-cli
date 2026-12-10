@@ -15,6 +15,12 @@ done
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
     echo 'Requires macOS 26+ on Apple silicon.' >&2; exit 1;
 }
+if [[ -n "$archive" ]]; then
+    version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+    [[ "$archive" == *"v$version"* ]] || {
+        echo "Archive name must contain v$version (e.g. reminders-cli-v$version.tar.gz): $archive" >&2; exit 1;
+    }
+fi
 swift build -c release "${build_args[@]+"${build_args[@]}"}"
 bin_dir="$(swift build -c release "${build_args[@]+"${build_args[@]}"}" --show-bin-path)"
 [[ ! -L dist && ! -L dist/reminder ]] || {

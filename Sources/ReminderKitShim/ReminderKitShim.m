@@ -32,7 +32,7 @@ NSInteger RNAuthorizationStatus(void) {
     @try { return [EKEventStore authorizationStatusForEntityType:EKEntityTypeReminder]; }
     @catch (__unused NSException *exception) { return -1; }
 }
-BOOL RNRequestAuthorization(NSError **error) {
+BOOL RNRequestAuthorization(NSTimeInterval timeout, NSError **error) {
     NSNumber *granted = RNGuard(^id {
         EKEventStore *store = [EKEventStore new];
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
@@ -41,8 +41,8 @@ BOOL RNRequestAuthorization(NSError **error) {
         [store requestFullAccessToRemindersWithCompletion:^(BOOL success, NSError *failure) {
             allowed = success; authorizationError = failure; dispatch_semaphore_signal(finished);
         }];
-        if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 110 * NSEC_PER_SEC)) != 0)
-            Refuse(RNErrorPermission, @"Reminders authorization request timed out");
+        if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) != 0)
+            Refuse(RNErrorPermission, @"macOS is showing a Reminders access dialog for RemindersBridge. Ask the user to click Allow, then retry this command.");
         if (authorizationError) Refuse(RNErrorPermission, authorizationError.localizedDescription);
         return @(allowed);
     }, error);

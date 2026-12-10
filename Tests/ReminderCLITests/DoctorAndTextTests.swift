@@ -47,7 +47,7 @@ struct DoctorAndTextTests {
             let invocation = try CLIParser.parse([flag, "--json"])
             let result = try #require(try localEnvelope(invocation.request)?.result)
             #expect(invocation.json && result.kind == .version)
-            #expect(result.version == "0.5.0" && result.buildID == BuildIdentity.current)
+            #expect(result.version == BuildIdentity.version && result.buildID == BuildIdentity.current)
         }
         let global = try #require(try localEnvelope(CLIParser.parse(["-h"]).request))
         #expect(try global.text().split(separator: "\n", omittingEmptySubsequences: false).count <= 31)

@@ -1,4 +1,4 @@
-# CLI reference · v0.5.0
+# CLI reference · v0.5.2
 
 ```sh
 reminder --help
@@ -6,7 +6,7 @@ reminder smart-lists add --help
 reminder --version --json
 ```
 
-Help and version are local; they do not open Reminders. `setup` explicitly requests Reminders access. `doctor` checks the bundle and signature without prompting; its sentinel read runs only when access is already granted. A successful diagnostic envelope does not mean every check passed.
+Help and version are local; they do not open Reminders. Any command requests Reminders access on first use and waits up to 25s for the system dialog; `setup` does the same with a longer wait. `doctor` checks the bundle and signature without prompting; its sentinel read runs only when access is already granted. A successful diagnostic envelope does not mean every check passed.
 
 Use `--flag value` or `--flag=value`; use `--` before literal dash-prefixed positionals. Quote spaces in titles, names, and paths. Duplicate scalar flags and conflicting switches are errors. Tags, excluded tags, clears, alerts, recurrence day/month lists, and smart-list priorities accept repeated flags or comma-separated values. Repeat `--image`, `--remove-image`, `--contact-phone`, `--contact-email`, and smart-list `--list` for multiple values; commas in these values are literal. `--list` and `--priority` on ordinary reminder commands are scalar.
 

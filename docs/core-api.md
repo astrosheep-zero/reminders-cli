@@ -1,4 +1,4 @@
-# ReminderCore API · v0.5.0
+# ReminderCore API · v0.5.2
 
 `Sources/ReminderCore/Models.swift`, `API.swift`, `Operations.swift`, `Validation.swift` and `DeletionJournal.swift` are the source authority. Core imports only Foundation, CryptoKit and Darwin (journal). No EventKit or ReminderKit objects, selectors, SQL, frontend file paths or `[String: Any]` cross the API.
 

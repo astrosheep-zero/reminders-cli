@@ -16,8 +16,8 @@ func worker() -> Int32 {
                 }
             },
             authorize: {
-                guard try NativeReminderBackend.requestAuthorization() else {
-                    throw Failure(.permission, "Reminders full access was not granted. Run doctor to inspect authorization.")
+                guard try NativeReminderBackend.requestAuthorization(timeout: NativeReminderBackend.setupPromptTimeout) else {
+                    throw Failure(.permission, NativeReminderBackend.accessDeniedMessage)
                 }
             }
         )

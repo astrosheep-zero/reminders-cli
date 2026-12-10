@@ -207,6 +207,19 @@ struct ReminderNativeTests {
         #expect(!opened)
         #expect(try backend.reminder(id: "not a UUID; let Core resolve a title") == nil)
     }
+    @Test func firstUsePromptWaits25sAndTimesOutAsPermission() throws {
+        var asked: TimeInterval?
+        var status = "notDetermined"
+        let granted = NativeReminderBackend(openBridge: { throw Failure(.unsupported, "opened after access") }, permission: { status },
+            requestAccess: { timeout in asked = timeout; status = "fullAccess"; return true })
+        failure(.unsupported) { _ = try granted.reminder(id: id) }
+        #expect(asked == 25)
+        var opened = false
+        let timedOut = NativeReminderBackend(openBridge: { opened = true; throw Failure(.backend, "must stay closed") }, permission: { "notDetermined" },
+            requestAccess: { _ in throw Failure(.permission, "dialog unanswered") })
+        failure(.permission) { _ = try timedOut.reminder(id: id) }
+        #expect(!opened)
+    }
     @Test func factoryFailureIsNotAnEmptyCatalog() {
         let backend = NativeReminderBackend(openBridge: { throw Failure(.unsupported, "injected missing framework") }, permission: { "fullAccess" })
         failure(.unsupported) { _ = try backend.catalog([.lists]) }

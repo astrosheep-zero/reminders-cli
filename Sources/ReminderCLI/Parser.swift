@@ -82,7 +82,7 @@ enum CLIParser {
             try Validation.query(query)
             result = [.find(query)]
         case "show", "add", "done", "undo", "delete", "restore":
-            guard !ids.isEmpty else { throw invalid("\(name) needs at least one target") }
+            guard !ids.isEmpty else { throw invalid(name == "add" ? "add needs a title" : "\(name) needs at least one target") }
             if name == "add" {
                 let patch = try a.reminderPatch(attachments: attachments, targets: ids.count, edit: false, command: name)
                 result = try ids.map { title in

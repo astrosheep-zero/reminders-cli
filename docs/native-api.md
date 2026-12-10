@@ -1,4 +1,4 @@
-# Native ReminderKit adapter · v0.5.0
+# Native ReminderKit adapter · v0.5.2
 
 ## Construction and permission separation
 
@@ -6,7 +6,7 @@
 let backend = NativeReminderBackend() // No framework load, store, prompt or read.
 NativeReminderBackend.authorizationStatus() // String, nonprompt EventKit status only.
 NativeReminderBackend.capabilities() // [String], implementation declaration, not live verification.
-try NativeReminderBackend.requestAuthorization() // Bool; setup only. false means denied.
+try NativeReminderBackend.requestAuthorization(timeout: 25) // Bool; store() and setup. false means denied.
 ```
 
 The implementation conforms to `ReminderCore.ReminderBackend`. Calls are synchronous and serialized by an `NSRecursiveLock`; one worker owns one instance and reuses it for each command in sequence. `ReminderKitShim` contains every private class, selector, typed `objc_msgSend` cast, private invocation payload and Objective-C exception boundary. Swift contains value translation, byte validation/staging and typed backend composition, never a private framework object. Foundation bridge dictionaries are internal to Native, not an external command API. No SQL, AppleScript, EventKit data fallback, invitations, clone/delete moves, GUI, entitlement installation, TCC modification, keychain operation or automatic write retry is implemented.

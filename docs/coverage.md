@@ -1,10 +1,10 @@
-# Capabilities and known limitations · v0.5.0
+# Capabilities and known limitations · v0.5.2
 
 This is a feature reference, not a certification of native or account-specific behavior. Private ReminderKit capabilities can change between macOS versions and accounts.
 
 ## Supported feature families
 
-All families below are exposed by the [CLI](cli.md). `setup` is the only command that can prompt for access.
+All families below are exposed by the [CLI](cli.md). Any command requests access on first use (25s wait); `setup` waits longer; `doctor` never prompts.
 
 - Reminders: find, show, create, multi-target edit, complete and uncomplete, soft delete, restore. Ordinary find supports native text/list/status/tag criteria plus exact priority, civil due day/local time/range, today, overdue, section, shared-assignee, and parent/child hierarchy filters before pagination, and deterministic pre-pagination sorting by due, start, priority, creation, modified, completion or title. Edit adds or removes individual tags without replacing the set, and dependent recurrence/alerts/urgency follow a cleared due unless explicitly set. Smart-list search is a separate mode that also accepts sorting. Show and update use direct by-ID lookup and native title-equals resolution; `show --subtasks` appends active subtasks without duplicate rows. Ambiguous names refuse.
 - Reminder fields: title, notes, URL, priority, flagged, urgent, completion, incremental tag add/remove, due/start, early alerts, recurrence, location and vehicle triggers, contact triggers, parent/section/position, shared-list assignment and image metadata.
